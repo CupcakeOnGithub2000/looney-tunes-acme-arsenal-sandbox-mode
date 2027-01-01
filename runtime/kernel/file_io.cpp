@@ -355,9 +355,15 @@ namespace acme
         // 100-ns intervals since 1601-01-01, as Windows and the Xbox kernel count time.
         uint64_t ToFiletime(fs::file_time_type t)
         {
+#ifdef _MSC_VER
+            // Microsoft's file_clock already counts 100-ns ticks since 1601 (it is FILETIME).
+            return uint64_t(std::chrono::duration_cast<std::chrono::duration<int64_t, std::ratio<1, 10000000>>>(
+                t.time_since_epoch()).count());
+#else
             const auto sys = std::chrono::file_clock::to_sys(t);
             const auto ticks = std::chrono::duration_cast<std::chrono::nanoseconds>(sys.time_since_epoch()).count() / 100;
             return uint64_t(int64_t(ticks) + 116444736000000000ll);
+#endif
         }
 
         struct HostStat
