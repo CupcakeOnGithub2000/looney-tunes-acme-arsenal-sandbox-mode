@@ -1,0 +1,181 @@
+# =============================================================================
+#  XenonRecomp configuration: Looney Tunes: Acme Arsenal
+#  Title ID 575207D2 (publisher prefix 0x5752 = "WR", Warner Bros.)
+#
+#  Written against hedge-dev/XenonRecomp @ ddd128b (2025-08-04). The keys are
+#  parsed in XenonRecomp/recompiler_config.cpp; a misspelled key is ignored
+#  without any warning.
+#
+#  ALL PATHS ARE RELATIVE TO THIS FILE'S DIRECTORY (config/), not to the
+#  project root.
+#
+#  Before the first codegen pass every address that reads 0x00000000 in the
+#  "REQUIRED" block below must be filled in. build.sh refuses to run
+#  XenonRecomp while any of them is still zero.
+#     Automatic:  ./build.sh --find-helpers            (prints candidates)
+#                 ./build.sh --find-helpers --autofill (writes them here)
+#     Manual:     docs/CHECKLIST.md, section 1 (Ghidra)
+# =============================================================================
+
+[main]
+file_path = "../game/default.xex"
+
+# Title update. Only if you have dumped a TU for this disc. XenonRecomp applies
+# the .xexp once and caches the result in patched_file_path. If you use a TU,
+# pass the PATCHED xex to XenonAnalyse and find_helpers too (the addresses can
+# move).
+# patch_file_path   = "../game/default.xexp"
+# patched_file_path = "../game/default_patched.xex"
+
+# Must exist before XenonRecomp runs (build.sh creates it).
+out_directory_path = "../ppc"
+
+# Produced by XenonAnalyse. build.sh only generates it if it is missing, so
+# your hand edits survive. Use ./build.sh --reanalyse to regenerate it (the
+# old file is backed up).
+switch_table_file_path = "575207D2_switch_tables.toml"
+
+# -----------------------------------------------------------------------------
+# Optimisations. Leave them ALL false until the game reaches its main menu.
+# Each one removes state from PPCContext. A hook or import that reads that
+# state (for example ctx.ctr in the unresolved-indirect-call handler) then
+# sees garbage.
+# -----------------------------------------------------------------------------
+skip_lr               = false   # usually safe once boot works, unless a hook or import reads ctx.lr
+skip_msr              = false
+ctr_as_local          = false   # keep false while debugging: the crash handler prints ctx.ctr
+xer_as_local          = false
+reserved_as_local     = false
+cr_as_local           = false
+non_argument_as_local = false
+non_volatile_as_local = false   # the biggest win (removes save/restore calls), so enable it last
+
+# -----------------------------------------------------------------------------
+# REQUIRED: register save/restore helpers from the Xbox 360 CRT.
+#
+# Each is a run of stores/loads that callers enter part-way through, like a
+# switch fallthrough: `bl __savegprlr_14 + 4*(N-14)` saves rN..r31. Give the
+# address of the _14 ENTRY (the first instruction). XenonRecomp derives the
+# _15.._31 (or _65.._127) entry points itself.
+#
+#   key                    first instruction(s)                     bytes (BE)
+#   restgprlr_14_address   ld    r14, -0x98(r1)                     E9 C1 FF 68
+#   savegprlr_14_address   std   r14, -0x98(r1)                     F9 C1 FF 68
+#   restfpr_14_address     lfd   f14, -0x90(r12)                    C9 CC FF 70
+#   savefpr_14_address     stfd  f14, -0x90(r12)                    D9 CC FF 70
+#   restvmx_14_address     li r11,-0x120 ; lvx     v14,r11,r12      39 60 FE E0 7D CB 60 CE
+#   savevmx_14_address     li r11,-0x120 ; stvx    v14,r11,r12      39 60 FE E0 7D CB 61 CE
+#   restvmx_64_address     li r11,-0x400 ; lvx128  v64,r11,r12      39 60 FC 00 10 0B 60 CB
+#   savevmx_64_address     li r11,-0x400 ; stvx128 v64,r11,r12      39 60 FC 00 10 0B 61 CB
+#
+# Sanity checks (find_helpers checks all of these):
+#   * the GPR helpers end with  stw r12,-0x8(r1) ; blr          (save)
+#                           or  lwz r12,-0x8(r1) ; mtlr r12 ; blr (restore)
+#   * savegprlr_14 and restgprlr_14 are usually adjacent (0x50 apart)
+#   * all eight usually sit together near the END of .text, with the other
+#     CRT helpers (memcpy, memset, _savegpr_14 variants without LR)
+#   * the address must be 4-byte aligned and inside .text (0x82xxxxxx)
+# -----------------------------------------------------------------------------
+restgprlr_14_address = 0x00000000   # FILL IN: __restgprlr_14
+savegprlr_14_address = 0x00000000   # FILL IN: __savegprlr_14
+restfpr_14_address   = 0x00000000   # FILL IN: __restfpr_14
+savefpr_14_address   = 0x00000000   # FILL IN: __savefpr_14
+restvmx_14_address   = 0x00000000   # FILL IN: __restvmx_14
+savevmx_14_address   = 0x00000000   # FILL IN: __savevmx_14
+restvmx_64_address   = 0x00000000   # FILL IN: __restvmx_64
+savevmx_64_address   = 0x00000000   # FILL IN: __savevmx_64
+
+# -----------------------------------------------------------------------------
+# OPTIONAL: setjmp/longjmp, redirected to the host's setjmp/longjmp.
+# Only needed if the game calls them. Signs that it does: a crash in a
+# function that restores r1 from a buffer passed in r3, or calls to RtlUnwind.
+# longjmp is often found next to the RtlUnwind import thunk. setjmp usually
+# follows it and starts by storing r1, r2, r13..r31 and LR into the r3 buffer.
+# Uncomment both together.
+# -----------------------------------------------------------------------------
+# longjmp_address = 0x00000000
+# setjmp_address  = 0x00000000
+
+# -----------------------------------------------------------------------------
+# Manual function boundaries. Add an entry when:
+#   * the runtime reports "UNRESOLVED INDIRECT CALL -> 0x8XXXXXXX" for an
+#     address that is the start of a real function (typically a function
+#     reached only through a vtable or a function pointer, with no .pdata), or
+#   * a function that contains a jump table is cut short, because the
+#     analyser treats `bctr` as a tail call.
+# Size = (address of the last instruction + 4) - address.
+# -----------------------------------------------------------------------------
+functions = [
+    # { address = 0x82000000, size = 0x00 },
+]
+
+# -----------------------------------------------------------------------------
+# Words the function scanner should skip instead of decoding as code.
+# 0x00000000 padding between functions is universal. Add Acme Arsenal's
+# exception-handler data here too: every function with a C++ EH frame is
+# followed by 8 bytes of { handler address, scope table }. Search .text for
+# the address of __CxxFrameHandler (and __C_specific_handler) as a 32-bit
+# immediate and add one line per handler:
+#     { data = 0x82XXXXXX, size = 8 },   # __CxxFrameHandler
+# -----------------------------------------------------------------------------
+invalid_instructions = [
+    { data = 0x00000000, size = 4 },   # padding
+]
+
+# -----------------------------------------------------------------------------
+# Mid-asm hooks. Implement each named function in runtime/hooks/midasm_hooks.cpp
+# with the signature `void Name(PPCRegister& r3, ...)` (or `bool` when using
+# return_on_true/false or jump_address_on_true/false).
+# Example: skip a disc-authentication check that loops forever on PC.
+# -----------------------------------------------------------------------------
+# [[midasm_hook]]
+# name          = "AcmeSkipDiscCheckHook"
+# address       = 0x82000000
+# registers     = ["r3"]
+# return_on_true = true
+
+# -----------------------------------------------------------------------------
+# Sandbox mode hooks (runtime/mods/sandbox.cpp, docs/SANDBOX.md).
+# Uncomment each one once you have found its address, then re-run codegen.
+# The register names are examples: use whichever register holds the value at
+# that address in your disassembly. Names and register COUNT must stay as shown.
+# -----------------------------------------------------------------------------
+# Stage load: first instruction of the function that loads a battle stage.
+# [[midasm_hook]]
+# name      = "SandboxStageHook"
+# address   = 0x82000000
+# registers = ["r3"]              # stage id (or level-name pointer)
+#
+# Character assignment: where a player slot's character id is set/spawned.
+# [[midasm_hook]]
+# name      = "SandboxCharacterHook"
+# address   = 0x82000000
+# registers = ["r3", "r4"]        # player index, character id
+#
+# AI opponent count: right after the load of the battle-mode CPU player count.
+# [[midasm_hook]]
+# name              = "SandboxEnemyCountHook"
+# address           = 0x82000000
+# registers         = ["r11"]
+# after_instruction = true
+#
+# Weapon availability: first instruction of "is weapon unlocked".
+# [[midasm_hook]]
+# name           = "SandboxWeaponUnlockedHook"
+# address        = 0x82000000
+# registers      = ["r3"]
+# return_on_true = true
+#
+# Ammo: right after the instruction that computes the decremented ammo count.
+# [[midasm_hook]]
+# name              = "SandboxAmmoHook"
+# address           = 0x82000000
+# registers         = ["r10"]
+# after_instruction = true
+#
+# Match end: first instruction of "is the match over".
+# [[midasm_hook]]
+# name           = "SandboxMatchOverHook"
+# address        = 0x82000000
+# registers      = ["r3"]
+# return_on_true = true

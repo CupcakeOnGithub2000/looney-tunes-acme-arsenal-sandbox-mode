@@ -1,0 +1,150 @@
+# =============================================================================
+#  Looney Tunes: Acme Arsenal (575207D2) - PC static recompilation
+#  Toolchain: XenonRecomp + XenonAnalyse, Linux, Clang 18+ and Ninja
+#
+#  Two-stage configure (build.sh does both stages for you):
+#    Stage 1: no ./ppc output yet. Only the tools are configured
+#             (XenonAnalyse, XenonRecomp, find_helpers).
+#    Stage 2: ./ppc/ppc_config.h exists. The recompiled game code and the
+#             runtime are configured too, and ppc_recomp.*.cpp is re-globbed.
+# =============================================================================
+cmake_minimum_required(VERSION 3.20)
+
+project(AcmeArsenalRecomp LANGUAGES C CXX)
+
+if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR
+        "XenonRecomp output needs Clang (weak aliases, __builtin_assume, x86 intrinsics).\n"
+        "Configure with: -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++")
+endif()
+if(CMAKE_CXX_COMPILER_VERSION VERSION_LESS 18)
+    message(FATAL_ERROR "Clang ${CMAKE_CXX_COMPILER_VERSION} found; XenonRecomp requires Clang 18 or later.")
+endif()
+
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE RelWithDebInfo CACHE STRING "Build type" FORCE)
+endif()
+
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
+set(ACME_TITLE_ID      "575207D2")
+set(XENONRECOMP_DIR    "${CMAKE_SOURCE_DIR}/tools/XenonRecomp" CACHE PATH "XenonRecomp checkout")
+set(ACME_PPC_DIR       "${CMAKE_SOURCE_DIR}/ppc"               CACHE PATH "XenonRecomp output directory")
+set(ACME_PPC_OPT_LEVEL "-O2" CACHE STRING
+    "Optimisation for the generated PPC code in every configuration. -O0 makes\
+ stack frames so large that deep guest recursion overflows the host stack.")
+option(ACME_NATIVE_ARCH "Compile the generated code with -march=native (else -march=sandybridge)" OFF)
+
+# -----------------------------------------------------------------------------
+# XenonRecomp tree (provides XenonAnalyse, XenonRecomp, XenonUtils and simde).
+# EXCLUDE_FROM_ALL: the tools are only built when build.sh asks for them, or
+# when a target links against them.
+# -----------------------------------------------------------------------------
+if(NOT EXISTS "${XENONRECOMP_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR
+        "XenonRecomp not found at ${XENONRECOMP_DIR}.\n"
+        "Run ./build.sh (it clones it), or:\n"
+        "  git clone --recursive https://github.com/hedge-dev/XenonRecomp tools/XenonRecomp")
+endif()
+add_subdirectory("${XENONRECOMP_DIR}" "${CMAKE_BINARY_DIR}/XenonRecomp" EXCLUDE_FROM_ALL)
+
+# Helper-address finder (reads the XEX with XenonUtils and prints TOML lines).
+add_executable(find_helpers tools/find_helpers/find_helpers.cpp)
+target_compile_features(find_helpers PRIVATE cxx_std_20)
+target_link_libraries(find_helpers PRIVATE XenonUtils)
+
+# -----------------------------------------------------------------------------
+# Stage 2: recompiled code + runtime
+# -----------------------------------------------------------------------------
+if(NOT EXISTS "${ACME_PPC_DIR}/ppc_config.h" OR NOT EXISTS "${ACME_PPC_DIR}/ppc_func_mapping.cpp")
+    message(STATUS "[acme] No XenonRecomp output in ${ACME_PPC_DIR} yet: configuring tools only.")
+    return()
+endif()
+
+include(cmake/ImportStubs.cmake)
+
+file(GLOB ACME_PPC_SOURCES CONFIGURE_DEPENDS "${ACME_PPC_DIR}/ppc_recomp.*.cpp")
+list(LENGTH ACME_PPC_SOURCES ACME_PPC_SOURCE_COUNT)
+if(ACME_PPC_SOURCE_COUNT EQUAL 0)
+    message(FATAL_ERROR "[acme] ${ACME_PPC_DIR} has ppc_config.h but no ppc_recomp.*.cpp. Re-run the codegen pass.")
+endif()
+message(STATUS "[acme] ${ACME_PPC_SOURCE_COUNT} recompiled translation units found.")
+
+# Weak __imp__* stubs for every kernel/XAM import the XEX references.
+# Strong definitions in runtime/kernel/*.cpp override them at link time.
+acme_generate_import_stubs(
+    "${ACME_PPC_DIR}/ppc_recomp_shared.h"
+    "${CMAKE_BINARY_DIR}/generated/import_stubs.cpp")
+
+# Compile flags shared by everything that includes ppc_context.h.
+add_library(acme_ppc_flags INTERFACE)
+target_include_directories(acme_ppc_flags INTERFACE
+    "${ACME_PPC_DIR}"
+    "${XENONRECOMP_DIR}/thirdparty/simde")
+target_compile_options(acme_ppc_flags INTERFACE
+    -fno-strict-aliasing
+    # The generated code switches MXCSR around FPU/VMX instructions: Clang
+    # must not move FP operations across those switches.
+    -ffp-model=strict
+    -Wno-unused-label
+    -Wno-unused-variable
+    -Wno-unused-but-set-variable
+    -Wno-unused-function
+    -Wno-switch
+    -Wno-null-arithmetic)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|amd64")
+    if(ACME_NATIVE_ARCH)
+        target_compile_options(acme_ppc_flags INTERFACE -march=native)
+    else()
+        target_compile_options(acme_ppc_flags INTERFACE -march=sandybridge)
+    endif()
+endif()
+
+# The recompiled game: hundreds of large translation units.
+add_library(AcmePPC OBJECT
+    ${ACME_PPC_SOURCES}
+    "${ACME_PPC_DIR}/ppc_func_mapping.cpp")
+target_link_libraries(AcmePPC PUBLIC acme_ppc_flags)
+target_compile_features(AcmePPC PUBLIC cxx_std_20)
+target_compile_options(AcmePPC PRIVATE ${ACME_PPC_OPT_LEVEL})
+
+# The runtime: loader, guest memory, kernel/XAM import implementations, mods.
+# An OBJECT library so a strong __imp__X here always wins over the weak stub
+# (archives would resolve whichever object the linker pulled in first).
+add_library(AcmeRuntime OBJECT
+    runtime/guest.cpp
+    runtime/memory.cpp
+    runtime/loader.cpp
+    runtime/thread.cpp
+    runtime/crash.cpp
+    runtime/kernel/objects.cpp
+    runtime/kernel/file_io.cpp
+    runtime/kernel/sync.cpp
+    runtime/kernel/memory_imports.cpp
+    runtime/kernel/misc.cpp
+    runtime/kernel/xam.cpp
+    runtime/hooks/midasm_hooks.cpp
+    runtime/mods/sandbox.cpp
+    "${CMAKE_BINARY_DIR}/generated/import_stubs.cpp")
+target_include_directories(AcmeRuntime PUBLIC
+    "${CMAKE_SOURCE_DIR}"
+    "${XENONRECOMP_DIR}/XenonUtils/xbox")
+target_compile_features(AcmeRuntime PUBLIC cxx_std_20)
+target_compile_definitions(AcmeRuntime PUBLIC ACME_TITLE_ID=0x${ACME_TITLE_ID})
+find_package(Threads REQUIRED)
+target_link_libraries(AcmeRuntime PUBLIC
+    acme_ppc_flags XenonUtils tomlplusplus::tomlplusplus Threads::Threads ${CMAKE_DL_LIBS})
+
+# Object libraries only hand their objects to direct dependents, so each
+# executable lists both AcmePPC and AcmeRuntime.
+add_executable(AcmeArsenalRecomp runtime/main.cpp)
+target_link_libraries(AcmeArsenalRecomp PRIVATE AcmeRuntime AcmePPC)
+# Export symbols so the crash handler's backtrace shows sub_XXXXXXXX names.
+set_target_properties(AcmeArsenalRecomp PROPERTIES
+    ENABLE_EXPORTS ON
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
+
+# Runtime self-test: file I/O and sandbox hooks, no XEX needed.
+#   cmake --build build --target acme_selftest && ./build/acme_selftest
+add_executable(acme_selftest EXCLUDE_FROM_ALL tests/selftest.cpp)
+target_link_libraries(acme_selftest PRIVATE AcmeRuntime AcmePPC)

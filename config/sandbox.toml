@@ -1,0 +1,74 @@
+# =============================================================================
+#  Sandbox mode: Looney Tunes: Acme Arsenal (575207D2)
+#
+#  Run:   ./bin/AcmeArsenalRecomp --sandbox
+#         ./bin/AcmeArsenalRecomp --sandbox --sandbox-stage 0 --sandbox-character 2
+#  Then start Battle Mode from the game's own menu. The picks below replace
+#  the game's stage/character, and the rules below apply.
+#
+#  The IDs are the values the game itself uses. They are not known until you
+#  record them from your XEX:
+#    1. Fill in the sandbox hook addresses in config/575207D2.toml
+#       (docs/SANDBOX.md explains how to find each one), re-run codegen.
+#    2. ./bin/AcmeArsenalRecomp --sandbox-discover
+#       Play each Battle Mode stage once, and pick each character once.
+#    3. Every new ID is appended to userdata/sandbox_discovered.toml. Copy the
+#       [[stages]] / [[characters]] blocks here and give them names.
+#  An entry whose id is -1 (or "") is listed but has no effect.
+# =============================================================================
+
+[sandbox]
+# What the stage hook's register holds:
+#   "id"     -> an integer stage index/enum      (id = 3)
+#   "string" -> a pointer to a level name string (id = "some_level_name")
+stage_argument = "id"
+
+# Player slot whose character is replaced (0 = first controller).
+local_player_index = 0
+
+# Rules applied while sandbox mode is ON (all can be changed from the console).
+enemy_count        = 3      # AI opponents in the match
+infinite_ammo      = true
+ammo_value         = 99     # ammo is reset to this after every shot
+unlock_all_weapons = true
+endless_match      = true   # the match never ends; leave from the pause menu
+
+# -----------------------------------------------------------------------------
+# Battle Mode stages, offered as sandbox stages. Only loads of a stage in this
+# list are redirected, so menus and story levels are never touched.
+# -----------------------------------------------------------------------------
+[[stages]]
+name = "Battle stage 1"
+id   = -1
+
+[[stages]]
+name = "Battle stage 2"
+id   = -1
+
+[[stages]]
+name = "Battle stage 3"
+id   = -1
+
+[[stages]]
+name = "Battle stage 4"
+id   = -1
+
+# -----------------------------------------------------------------------------
+# Characters. Any character id the game accepts can go here, including ones
+# the Battle Mode select screen does not normally offer.
+# -----------------------------------------------------------------------------
+[[characters]]
+name = "Character 1"
+id   = -1
+
+[[characters]]
+name = "Character 2"
+id   = -1
+
+[[characters]]
+name = "Character 3"
+id   = -1
+
+[[characters]]
+name = "Character 4"
+id   = -1

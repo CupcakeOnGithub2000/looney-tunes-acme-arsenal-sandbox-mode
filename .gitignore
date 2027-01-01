@@ -1,0 +1,15 @@
+# Copyrighted game data: never commit
+/game/*
+!/game/.gitkeep
+
+# Generated
+/ppc/*
+!/ppc/.gitkeep
+/build/
+/bin/
+/userdata/*
+!/userdata/.gitkeep
+/config/*.bak
+
+# Cloned by build.sh
+/tools/XenonRecomp/

@@ -1,0 +1,252 @@
+// Runtime self-test. Calls the kernel imports directly, the way recompiled
+// code calls them, against a scratch disc/user directory. Needs no XEX.
+//
+//   cmake --build build --target acme_selftest && ./build/acme_selftest
+#include "runtime/guest.h"
+#include "runtime/memory.h"
+#include "runtime/mods/sandbox.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <unistd.h>
+#include <vector>
+
+PPC_EXTERN_FUNC(__imp__NtCreateFile);
+PPC_EXTERN_FUNC(__imp__NtReadFile);
+PPC_EXTERN_FUNC(__imp__NtWriteFile);
+PPC_EXTERN_FUNC(__imp__NtClose);
+PPC_EXTERN_FUNC(__imp__NtCreateEvent);
+PPC_EXTERN_FUNC(__imp__NtWaitForSingleObjectEx);
+PPC_EXTERN_FUNC(__imp__NtQueryInformationFile);
+PPC_EXTERN_FUNC(__imp__NtSetInformationFile);
+PPC_EXTERN_FUNC(__imp__NtQueryDirectoryFile);
+PPC_EXTERN_FUNC(__imp__NtQueryFullAttributesFile);
+PPC_EXTERN_FUNC(__imp__NtCreateIoCompletion);
+PPC_EXTERN_FUNC(__imp__NtRemoveIoCompletion);
+void SandboxStageHook(PPCRegister& stage);
+void SandboxCharacterHook(PPCRegister& player, PPCRegister& character);
+bool SandboxWeaponUnlockedHook(PPCRegister& r3);
+
+using namespace acme;
+namespace fs = std::filesystem;
+
+namespace
+{
+    int g_failures = 0;
+
+    void Check(bool ok, const char* what)
+    {
+        std::printf("  [%s] %s\n", ok ? "PASS" : "FAIL", what);
+        if (!ok) g_failures++;
+    }
+
+    uint32_t g_scratch = 0;
+    uint32_t g_scratchTop = 0;
+    uint32_t Scratch(uint32_t size)
+    {
+        const uint32_t a = g_scratchTop;
+        g_scratchTop += (size + 0xF) & ~0xFu;
+        return a;
+    }
+
+    // OBJECT_ATTRIBUTES + ANSI_STRING + text in guest memory.
+    uint32_t ObjectAttributes(const std::string& path, uint32_t root = 0)
+    {
+        const uint32_t text = Scratch(uint32_t(path.size() + 1));
+        std::memcpy(ToHost(text), path.c_str(), path.size() + 1);
+        const uint32_t ansi = Scratch(8);
+        Write16(ansi, uint16_t(path.size()));
+        Write16(ansi + 2, uint16_t(path.size() + 1));
+        Write32(ansi + 4, text);
+        const uint32_t oa = Scratch(12);
+        Write32(oa, root);
+        Write32(oa + 4, ansi);
+        Write32(oa + 8, 0x40); // OBJ_CASE_INSENSITIVE
+        return oa;
+    }
+
+    uint32_t Open(PPCContext& ctx, const std::string& path, uint32_t access, uint32_t disposition, uint32_t options,
+        uint32_t* handle, uint32_t* information = nullptr)
+    {
+        const uint32_t out = Scratch(4), iosb = Scratch(8);
+        ctx.r3.u64 = out; ctx.r4.u64 = access; ctx.r5.u64 = ObjectAttributes(path); ctx.r6.u64 = iosb;
+        ctx.r7.u64 = 0; ctx.r8.u64 = 0; ctx.r9.u64 = 7; ctx.r10.u64 = disposition;
+        Write32(ctx.r1.u32 + 0x54, options); // 9th argument: CreateOptions
+        __imp__NtCreateFile(ctx, g_base);
+        *handle = Read32(out);
+        if (information) *information = Read32(iosb + 4);
+        return ctx.r3.u32;
+    }
+
+    uint32_t Read(PPCContext& ctx, uint32_t handle, uint32_t event, uint32_t apcContext, uint32_t buffer,
+        uint32_t length, int64_t offset, bool useOffset, uint32_t* iosbOut)
+    {
+        const uint32_t iosb = Scratch(8), off = Scratch(8);
+        Write64(off, uint64_t(offset));
+        ctx.r3.u64 = handle; ctx.r4.u64 = event; ctx.r5.u64 = 0; ctx.r6.u64 = apcContext;
+        ctx.r7.u64 = iosb; ctx.r8.u64 = buffer; ctx.r9.u64 = length; ctx.r10.u64 = useOffset ? off : 0;
+        __imp__NtReadFile(ctx, g_base);
+        *iosbOut = iosb;
+        return ctx.r3.u32;
+    }
+}
+
+int main()
+{
+    const fs::path root = fs::temp_directory_path() / ("acme_selftest_" + std::to_string(getpid()));
+    fs::create_directories(root / "game" / "Data" / "Levels");
+    std::vector<uint8_t> content(5000);
+    for (size_t i = 0; i < content.size(); i++) content[i] = uint8_t(i * 7);
+    std::ofstream(root / "game" / "Data" / "Levels" / "Test.BIN", std::ios::binary)
+        .write(reinterpret_cast<const char*>(content.data()), std::streamsize(content.size()));
+    std::ofstream(root / "game" / "Data" / "Levels" / "readme.txt") << "x";
+    setenv("ACME_GAME_DIR", (root / "game").c_str(), 1);
+    setenv("ACME_USER_DIR", (root / "user").c_str(), 1);
+
+    MemoryInit();
+    g_scratch = g_scratchTop = AllocKernel(0x100000);
+    auto ctx = std::make_unique<PPCContext>();
+    ctx->r1.u64 = AllocKernel(0x10000) + 0x8000;
+
+    std::printf("file I/O\n");
+    uint32_t handle = 0, info = 0;
+    Check(Open(*ctx, "game:\\data\\LEVELS\\test.bin", 0x80000000, 1, 0x40, &handle, &info) == status::SUCCESS && info == 1,
+        "case-insensitive NtCreateFile(game:\\data\\LEVELS\\test.bin), Information = FILE_OPENED");
+    uint32_t h2 = 0;
+    Check(Open(*ctx, "\\Device\\Cdrom0\\Data\\Levels\\Test.BIN", 0x80000000, 1, 0, &h2) == status::SUCCESS,
+        "\\Device\\Cdrom0 path resolves to the same disc root");
+    Check(Open(*ctx, "game:\\data\\missing.bin", 0x80000000, 1, 0, &h2) == status::OBJECT_NAME_NOT_FOUND,
+        "missing file -> STATUS_OBJECT_NAME_NOT_FOUND");
+    Check(Open(*ctx, "game:\\nodir\\missing.bin", 0x80000000, 1, 0, &h2) == status::OBJECT_PATH_NOT_FOUND,
+        "missing directory -> STATUS_OBJECT_PATH_NOT_FOUND");
+    Check(Open(*ctx, "game:\\new.bin", 0x40000000, 2, 0, &h2) == status::ACCESS_DENIED,
+        "creating a file on the read-only disc -> STATUS_ACCESS_DENIED");
+
+    // Event-based "async" read.
+    const uint32_t evOut = Scratch(4);
+    ctx->r3.u64 = evOut; ctx->r4.u64 = 0; ctx->r5.u64 = 1 /*SynchronizationEvent*/; ctx->r6.u64 = 0;
+    __imp__NtCreateEvent(*ctx, g_base);
+    const uint32_t event = Read32(evOut);
+    const uint32_t buffer = Scratch(0x1000);
+    uint32_t iosb = 0;
+    uint32_t st = Read(*ctx, handle, event, 0, buffer, 2048, 4096, true, &iosb);
+    Check(st == status::SUCCESS && Read32(iosb) == 0 && Read32(iosb + 4) == 904,
+        "NtReadFile(off 4096, len 2048) on a 5000-byte file: SUCCESS, IOSB = {0, 904}");
+    Check(std::memcmp(ToHost(buffer), content.data() + 4096, 904) == 0, "read data matches the file");
+
+    const uint32_t zeroTimeout = Scratch(8);
+    Write64(zeroTimeout, 0);
+    auto waitEvent = [&] {
+        ctx->r3.u64 = event; ctx->r4.u64 = 1; ctx->r5.u64 = 0; ctx->r6.u64 = zeroTimeout;
+        __imp__NtWaitForSingleObjectEx(*ctx, g_base);
+        return ctx->r3.u32;
+    };
+    Check(waitEvent() == status::SUCCESS, "event is signalled when the read completes");
+    Check(waitEvent() == status::TIMEOUT, "auto-reset event is consumed by the wait");
+
+    st = Read(*ctx, handle, 0, 0, buffer, 16, 5000, true, &iosb);
+    Check(st == status::END_OF_FILE && Read32(iosb) == status::END_OF_FILE && Read32(iosb + 4) == 0,
+        "read at EOF -> STATUS_END_OF_FILE in both r3 and the IOSB");
+
+    // File pointer: set to 10, read 4 bytes with ByteOffset = NULL, expect position 14.
+    const uint32_t pos = Scratch(8), posIosb = Scratch(8);
+    Write64(pos, 10);
+    ctx->r3.u64 = handle; ctx->r4.u64 = posIosb; ctx->r5.u64 = pos; ctx->r6.u64 = 8; ctx->r7.u64 = 14;
+    __imp__NtSetInformationFile(*ctx, g_base);
+    st = Read(*ctx, handle, 0, 0, buffer, 4, 0, false, &iosb);
+    ctx->r3.u64 = handle; ctx->r4.u64 = posIosb; ctx->r5.u64 = pos; ctx->r6.u64 = 8; ctx->r7.u64 = 14;
+    __imp__NtQueryInformationFile(*ctx, g_base);
+    Check(st == status::SUCCESS && std::memcmp(ToHost(buffer), content.data() + 10, 4) == 0 && Read64(pos) == 14,
+        "ByteOffset = NULL reads at the file pointer and advances it");
+
+    // FILE_USE_FILE_POINTER_POSITION
+    st = Read(*ctx, handle, 0, 0, buffer, 2, -2, true, &iosb);
+    Check(st == status::SUCCESS && std::memcmp(ToHost(buffer), content.data() + 14, 2) == 0,
+        "ByteOffset = FILE_USE_FILE_POINTER_POSITION behaves like NULL");
+
+    const uint32_t stdInfo = Scratch(0x18);
+    ctx->r3.u64 = handle; ctx->r4.u64 = posIosb; ctx->r5.u64 = stdInfo; ctx->r6.u64 = 0x18; ctx->r7.u64 = 5;
+    __imp__NtQueryInformationFile(*ctx, g_base);
+    Check(ctx->r3.u32 == 0 && Read64(stdInfo + 8) == 5000, "FileStandardInformation EndOfFile = 5000");
+
+    // I/O completion port.
+    const uint32_t portOut = Scratch(4);
+    ctx->r3.u64 = portOut; __imp__NtCreateIoCompletion(*ctx, g_base);
+    const uint32_t port = Read32(portOut);
+    const uint32_t completionInfo = Scratch(8);
+    Write32(completionInfo, port); Write32(completionInfo + 4, 0xC0DE);
+    ctx->r3.u64 = handle; ctx->r4.u64 = posIosb; ctx->r5.u64 = completionInfo; ctx->r6.u64 = 8; ctx->r7.u64 = 30;
+    __imp__NtSetInformationFile(*ctx, g_base);
+    Read(*ctx, handle, 0, 0x1234, buffer, 100, 0, true, &iosb);
+    const uint32_t keyOut = Scratch(4), ctxOut = Scratch(4), packetIosb = Scratch(8);
+    ctx->r3.u64 = port; ctx->r4.u64 = keyOut; ctx->r5.u64 = ctxOut; ctx->r6.u64 = packetIosb; ctx->r7.u64 = zeroTimeout;
+    __imp__NtRemoveIoCompletion(*ctx, g_base);
+    Check(ctx->r3.u32 == 0 && Read32(keyOut) == 0xC0DE && Read32(ctxOut) == 0x1234 && Read32(packetIosb + 4) == 100,
+        "read on a port-associated handle posts {key, ApcContext, status, bytes}");
+
+    // Directory enumeration with a mask.
+    uint32_t dir = 0;
+    Open(*ctx, "game:\\DATA\\levels", 0x80000000, 1, 0x1, &dir);
+    const uint32_t mask = ObjectAttributes("*.bin");
+    const uint32_t dirBuf = Scratch(0x200), dirIosb = Scratch(8);
+    auto next = [&] {
+        ctx->r3.u64 = dir; ctx->r4.u64 = 0; ctx->r5.u64 = 0; ctx->r6.u64 = 0; ctx->r7.u64 = dirIosb;
+        ctx->r8.u64 = dirBuf; ctx->r9.u64 = 0x200; ctx->r10.u64 = Read32(mask + 4);
+        Write32(ctx->r1.u32 + 0x54, 0);
+        __imp__NtQueryDirectoryFile(*ctx, g_base);
+        return ctx->r3.u32;
+    };
+    const bool first = next() == status::SUCCESS &&
+        std::string(reinterpret_cast<char*>(ToHost(dirBuf + 0x40)), Read32(dirBuf + 0x3C)) == "Test.BIN" &&
+        Read64(dirBuf + 0x28) == 5000;
+    Check(first, "NtQueryDirectoryFile(\"*.bin\") returns Test.BIN with size 5000");
+    Check(next() == status::NO_MORE_FILES, "then STATUS_NO_MORE_FILES (readme.txt filtered out)");
+
+    // Writable user storage.
+    uint32_t save = 0;
+    Check(Open(*ctx, "hdd:\\Saves\\..\\slot0.sav", 0x40000000 | 0x80000000, 5, 0, &save) == status::SUCCESS,
+        "create on hdd: (writable, '..' collapsed)");
+    const uint32_t wIosb = Scratch(8);
+    std::memcpy(ToHost(buffer), "ACME", 4);
+    ctx->r3.u64 = save; ctx->r4.u64 = 0; ctx->r5.u64 = 0; ctx->r6.u64 = 0; ctx->r7.u64 = wIosb;
+    ctx->r8.u64 = buffer; ctx->r9.u64 = 4; ctx->r10.u64 = 0;
+    __imp__NtWriteFile(*ctx, g_base);
+    ctx->r3.u64 = save; __imp__NtClose(*ctx, g_base);
+    std::ifstream saved(root / "user" / "hdd" / "slot0.sav");
+    std::string savedText((std::istreambuf_iterator<char>(saved)), {});
+    Check(savedText == "ACME", "NtWriteFile data lands in userdata/hdd/slot0.sav");
+
+    std::printf("sandbox\n");
+    const fs::path cfg = root / "sandbox.toml";
+    std::ofstream(cfg) << "[sandbox]\nstage_argument = \"id\"\nlocal_player_index = 0\n"
+                          "[[stages]]\nname = \"Arena A\"\nid = 7\n[[stages]]\nname = \"Arena B\"\nid = 9\n"
+                          "[[characters]]\nname = \"Hero\"\nid = 2\n[[characters]]\nname = \"Boss\"\nid = 11\n";
+    sandbox::Options options;
+    options.enable = true;
+    options.stage = "Arena B";
+    options.character = "1";
+    options.config = cfg;
+    sandbox::Init(options);
+
+    PPCRegister stageReg{}, player{}, character{}, r3{};
+    stageReg.u64 = 7;
+    SandboxStageHook(stageReg);
+    Check(stageReg.u32 == 9, "battle stage 7 is redirected to the picked stage 9");
+    stageReg.u64 = 42;
+    SandboxStageHook(stageReg);
+    Check(stageReg.u32 == 42, "non-battle stage 42 (menu/story) is left alone");
+    player.u64 = 0; character.u64 = 2;
+    SandboxCharacterHook(player, character);
+    Check(character.u32 == 11, "local player 0 gets the picked character (Boss = 11)");
+    player.u64 = 1; character.u64 = 3;
+    SandboxCharacterHook(player, character);
+    Check(character.u32 == 3, "other players keep their character");
+    Check(SandboxWeaponUnlockedHook(r3) && r3.u32 == 1, "weapon-unlocked hook forces TRUE and returns early");
+
+    fs::remove_all(root);
+    std::printf("%s (%d failure%s)\n", g_failures ? "FAILED" : "ALL PASSED", g_failures, g_failures == 1 ? "" : "s");
+    return g_failures ? 1 : 0;
+}
