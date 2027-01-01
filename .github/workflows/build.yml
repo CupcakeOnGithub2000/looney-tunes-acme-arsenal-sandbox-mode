@@ -103,6 +103,7 @@ jobs:
           Write-Host '--- game refuses to start without the game'
           .\build-test\bin\AcmeArsenalRecomp.exe --game-dir nowhere
           if ($LASTEXITCODE -ne 1) { throw "expected exit code 1, got $LASTEXITCODE" }
+          exit 0   # the expected failure above would otherwise become the step's result
 
   windows-cross:
     # The MinGW-w64 cross build used by ./build.sh --windows.
