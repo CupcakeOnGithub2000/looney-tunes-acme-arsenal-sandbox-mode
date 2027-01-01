@@ -35,13 +35,15 @@ namespace acme
         void RunThreadBody(GuestThread& thread)
         {
             PPCContext& ctx = *thread.ctx;
-            if (thread.xapiStartup != 0)
+            if (thread.hostBody)
+                thread.hostBody(thread);
+            else if (thread.xapiStartup != 0)
                 CallGuest(ctx, thread.xapiStartup, { thread.startAddress, thread.startContext });
             else
                 thread.exitCode = static_cast<uint32_t>(CallGuest(ctx, thread.startAddress, { thread.startContext }));
         }
 
-        void* HostThreadMain(void* p)
+        void HostThreadMain(void* p)
         {
             std::unique_ptr<StartArgs> args(static_cast<StartArgs*>(p));
             std::shared_ptr<GuestThread> thread = std::move(args->thread);
@@ -70,7 +72,6 @@ namespace acme
             }
             g_dispatchCv.notify_all();
             t_current = nullptr;
-            return nullptr;
         }
 
         std::shared_ptr<GuestThread> AllocateThread(uint32_t stackSize)
@@ -105,13 +106,9 @@ namespace acme
 
         void StartHostThread(const std::shared_ptr<GuestThread>& thread)
         {
-            pthread_attr_t attr;
-            pthread_attr_init(&attr);
-            pthread_attr_setstacksize(&attr, kHostStack);
             auto* args = new StartArgs{ thread };
-            if (pthread_create(&thread->host, &attr, HostThreadMain, args) != 0)
-                Fatal("pthread_create failed");
-            pthread_attr_destroy(&attr);
+            if (!platform::StartThread(thread->host, kHostStack, HostThreadMain, args))
+                Fatal("cannot start a host thread: %s", platform::LastErrorMessage().c_str());
         }
     }
 
@@ -143,8 +140,16 @@ namespace acme
         auto thread = AllocateThread(stackSize);
         thread->startAddress = entry;
         StartHostThread(thread);
-        pthread_join(thread->host, nullptr);
+        platform::JoinThread(thread->host);
         return thread->exitCode;
+    }
+
+    std::shared_ptr<GuestThread> CreateHostGuestThread(std::function<void(GuestThread&)> body)
+    {
+        auto thread = AllocateThread(kMinStack);
+        thread->hostBody = std::move(body);
+        StartHostThread(thread);
+        return thread;
     }
 
     void StartEntryPoint(uint32_t entry, uint32_t stackSize, void (*onExit)(uint32_t exitCode))

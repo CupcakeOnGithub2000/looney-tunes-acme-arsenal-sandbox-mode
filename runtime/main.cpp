@@ -7,6 +7,7 @@
 #include "runtime/loader.h"
 #include "runtime/memory.h"
 #include "runtime/mods/sandbox.h"
+#include "runtime/platform.h"
 #include "runtime/thread.h"
 
 #include <atomic>
@@ -73,8 +74,8 @@ int main(int argc, char** argv)
 
         if (arg == "--help" || arg == "-h") { Usage(); return 0; }
         else if (arg == "--xex") xex = value();
-        else if (arg == "--game-dir") setenv("ACME_GAME_DIR", value(), 1);
-        else if (arg == "--user-dir") setenv("ACME_USER_DIR", value(), 1);
+        else if (arg == "--game-dir") platform::SetEnv("ACME_GAME_DIR", value());
+        else if (arg == "--user-dir") platform::SetEnv("ACME_USER_DIR", value());
         else if (arg == "--sandbox") sandboxOptions.enable = true;
         else if (arg == "--sandbox-discover") sandboxOptions.discover = true;
         else if (arg == "--sandbox-stage") { sandboxOptions.enable = true; sandboxOptions.stage = value(); }
@@ -114,7 +115,7 @@ int main(int argc, char** argv)
             "Install it from your disc image (.iso) or extracted disc folder:\n"
             "    ./install-game.sh <your-acme-arsenal.iso>      (downloaded package)\n"
             "    ./build.sh --game <your-acme-arsenal.iso>      (building from source)\n",
-            xex.c_str());
+            xex.string().c_str());
         return 1;
     }
 
@@ -125,7 +126,7 @@ int main(int argc, char** argv)
     if (g_image.titleId != uint32_t(ACME_TITLE_ID))
     {
         std::fprintf(stderr, "error: %s is title %08X, not Looney Tunes: Acme Arsenal (575207D2).\n",
-            xex.c_str(), g_image.titleId);
+            xex.string().c_str(), g_image.titleId);
         return 1;
     }
     StartKernelTimers();

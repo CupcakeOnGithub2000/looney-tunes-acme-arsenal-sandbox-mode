@@ -104,14 +104,14 @@ namespace acme::sandbox
             }
             catch (const toml::parse_error& err)
             {
-                Log("sandbox: cannot parse %s: %s", path.c_str(), std::string(err.description()).c_str());
+                Log("sandbox: cannot parse %s: %s", path.string().c_str(), std::string(err.description()).c_str());
                 return false;
             }
 #else
             auto result = toml::parse_file(path.string());
             if (!result)
             {
-                Log("sandbox: cannot parse %s: %s", path.c_str(), std::string(result.error().description()).c_str());
+                Log("sandbox: cannot parse %s: %s", path.string().c_str(), std::string(result.error().description()).c_str());
                 return false;
             }
             root = std::move(result).table();

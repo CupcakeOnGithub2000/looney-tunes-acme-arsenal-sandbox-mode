@@ -19,15 +19,15 @@ decrypted first. The recompiler handles the retail encryption and compression.
 
 From a downloaded package:
 
-```sh
-./install-game.sh /path/to/acme-arsenal.iso
-```
+| Windows | Linux |
+|---|---|
+| drag the `.iso` (or folder) onto `install-game.bat` | `./install-game.sh /path/to/acme-arsenal.iso` |
 
 From source:
 
-```sh
-./build.sh --game /path/to/acme-arsenal.iso
-```
+| Windows (PowerShell) | Linux |
+|---|---|
+| `.\build.ps1 -Game D:\acme-arsenal.iso` | `./build.sh --game /path/to/acme-arsenal.iso` |
 
 The installer reads `default.xex` from the image first and checks:
 
@@ -40,10 +40,13 @@ is already installed.
 
 ## 3. Play
 
-```sh
-./play.sh                  # from a package
-./bin/AcmeArsenalRecomp    # from source, run in the project root
-```
+| | Windows | Linux |
+|---|---|---|
+| package | double-click `play.bat` | `./play.sh` |
+| from source | `bin\AcmeArsenalRecomp.exe` | `./bin/AcmeArsenalRecomp` |
+
+Run from source in the project root. Options go after the command
+(`play.bat --fullscreen`, `./play.sh --sandbox`).
 
 | Option | |
 |---|---|
@@ -66,14 +69,21 @@ because its code no longer matches. Rebuild from source with your disc in that c
 
 On the machine where you built the game:
 
-```sh
-./build.sh --package        # or ./package.sh after a build
-```
+| Package | Command |
+|---|---|
+| Windows, built on Windows | `.\build.ps1 -Package` |
+| Windows, cross-compiled on Linux | `./build.sh --windows --package` |
+| Linux | `./build.sh --package` (or `./package.sh` after a build) |
 
-This writes `dist/AcmeArsenalRecomp-linux-x86_64.tar.gz` (about 2 MB plus the
-recompiled code). It includes SDL2 and the C++ runtime, so it needs nothing
-installed except a standard Linux desktop (X11 or Wayland through XWayland). It contains no game files; the
-`game/` folder in it is empty.
+This writes `dist/AcmeArsenalRecomp-windows-x86_64.zip` and/or
+`dist/AcmeArsenalRecomp-linux-x86_64.tar.gz` (about 2 MB plus the recompiled
+code). SDL2 and the C++ runtime are built in, so players need nothing else:
+
+- **Windows:** Windows 10 or 11, 64-bit. The executable only uses DLLs that come with Windows. SmartScreen may warn the first time because it is unsigned.
+- **Linux:** a standard desktop (X11, or Wayland through XWayland).
+- **Both:** a CPU with AVX (2011 or newer; `-DACME_NATIVE_ARCH=ON` builds for your own CPU only).
+
+The package contains no game files; its `game/` folder is empty.
 
 The executable is, however, built from the game's own code. Share the
 package only with people who own the game, and don't upload it publicly.

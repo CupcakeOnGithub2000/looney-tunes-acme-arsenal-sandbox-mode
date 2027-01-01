@@ -464,9 +464,9 @@ namespace acme::input
         if (std::filesystem::exists(options.bindings))
         {
             if (!LoadBindings(options.bindings, bindings, error))
-                Log("input: cannot parse %s (%s); using default bindings", options.bindings.c_str(), error.c_str());
+                Log("input: cannot parse %s (%s); using default bindings", options.bindings.string().c_str(), error.c_str());
             else if (!error.empty())
-                Log("input: %s: %s", options.bindings.c_str(), error.c_str());
+                Log("input: %s: %s", options.bindings.string().c_str(), error.c_str());
         }
         else
         {

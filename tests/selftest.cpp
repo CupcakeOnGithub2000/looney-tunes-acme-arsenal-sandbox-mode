@@ -11,7 +11,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
-#include <unistd.h>
+#include "runtime/platform.h"
 #include <vector>
 
 PPC_EXTERN_FUNC(__imp__NtCreateFile);
@@ -96,15 +96,15 @@ namespace
 
 int main()
 {
-    const fs::path root = fs::temp_directory_path() / ("acme_selftest_" + std::to_string(getpid()));
+    const fs::path root = fs::temp_directory_path() / ("acme_selftest_" + std::to_string(acme::platform::ProcessId()));
     fs::create_directories(root / "game" / "Data" / "Levels");
     std::vector<uint8_t> content(5000);
     for (size_t i = 0; i < content.size(); i++) content[i] = uint8_t(i * 7);
     std::ofstream(root / "game" / "Data" / "Levels" / "Test.BIN", std::ios::binary)
         .write(reinterpret_cast<const char*>(content.data()), std::streamsize(content.size()));
     std::ofstream(root / "game" / "Data" / "Levels" / "readme.txt") << "x";
-    setenv("ACME_GAME_DIR", (root / "game").c_str(), 1);
-    setenv("ACME_USER_DIR", (root / "user").c_str(), 1);
+    acme::platform::SetEnv("ACME_GAME_DIR", (root / "game").string().c_str());
+    acme::platform::SetEnv("ACME_USER_DIR", (root / "user").string().c_str());
 
     MemoryInit();
     g_scratch = g_scratchTop = AllocKernel(0x100000);

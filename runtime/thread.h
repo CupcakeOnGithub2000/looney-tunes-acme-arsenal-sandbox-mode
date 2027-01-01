@@ -3,7 +3,9 @@
 
 #include <deque>
 #include <memory>
-#include <pthread.h>
+#include "runtime/platform.h"
+
+#include <functional>
 
 namespace acme
 {
@@ -33,7 +35,11 @@ namespace acme
         uint32_t exitCode = 0;
         std::deque<Apc> apcs;
 
-        pthread_t host{};
+        platform::Thread host{};
+
+        // Set for threads the runtime itself runs guest code on (GPU
+        // interrupts): runs in place of startAddress.
+        std::function<void(GuestThread&)> hostBody;
 
         bool IsSignaled() const override { return exited; }
         const char* TypeName() const override { return "Thread"; }
@@ -51,6 +57,10 @@ namespace acme
     // Starts the entry point on its own thread; `onExit` runs on that thread
     // when the entry point returns. The main thread stays free for the window.
     void StartEntryPoint(uint32_t entry, uint32_t stackSize, void (*onExit)(uint32_t exitCode));
+
+    // A guest thread (PCR, TLS, stack) that runs host code, which can call
+    // into the game with CallGuest(*thread.ctx, ...).
+    std::shared_ptr<GuestThread> CreateHostGuestThread(std::function<void(GuestThread&)> body);
 
     void ResumeGuestThread(GuestThread& thread, uint32_t* previousCount = nullptr);
     void SuspendGuestThread(GuestThread& thread, uint32_t* previousCount = nullptr);

@@ -177,11 +177,11 @@ namespace acme
     {
         g_image.file = LoadFile(path);
         if (g_image.file.empty())
-            Fatal("cannot read %s (run from the project root, or pass --xex)", path.c_str());
+            Fatal("cannot read %s (run from the project root, or pass --xex)", path.string().c_str());
 
         const uint8_t* xex = g_image.file.data();
         if (g_image.file.size() < 0x18 || std::memcmp(xex, "XEX2", 4) != 0)
-            Fatal("%s is not an XEX2 file", path.c_str());
+            Fatal("%s is not an XEX2 file", path.string().c_str());
 
         // XenonUtils trusts the headers; check them first so a truncated or
         // damaged dump is reported instead of crashing the loader.
@@ -193,7 +193,7 @@ namespace acme
             auto damaged = [&](const char* why)
             {
                 Fatal("%s is damaged or incomplete (%s). Re-dump the disc and reinstall it with acme_install.",
-                    path.c_str(), why);
+                    path.string().c_str(), why);
             };
             if (headerSize > fileSize || 0x18 + uint64_t(headerCount) * 8 > headerSize)
                 damaged("header table out of range");
@@ -218,13 +218,13 @@ namespace acme
 
         Image image = Image::ParseImage(xex, g_image.file.size());
         if (image.data == nullptr)
-            Fatal("XenonUtils failed to load %s", path.c_str());
+            Fatal("XenonUtils failed to load %s", path.string().c_str());
 
         if (image.base != PPC_IMAGE_BASE || image.size != PPC_IMAGE_SIZE)
         {
             Fatal("%s does not match the recompiled code (image 0x%zX+0x%X, ppc_config.h says 0x%llX+0x%llX). "
                   "Was ppc/ generated from a different or title-updated XEX?",
-                path.c_str(), image.base, image.size,
+                path.string().c_str(), image.base, image.size,
                 (unsigned long long)PPC_IMAGE_BASE, (unsigned long long)PPC_IMAGE_SIZE);
         }
 
@@ -244,7 +244,7 @@ namespace acme
                 ReadBE32(tls), ReadBE32(tls + 4), ReadBE32(tls + 8));
         }
 
-        Log("loaded %s: base 0x%08X size 0x%X entry 0x%08X title %08X", path.c_str(),
+        Log("loaded %s: base 0x%08X size 0x%X entry 0x%08X title %08X", path.string().c_str(),
             g_image.base, g_image.size, g_image.entry, g_image.titleId);
         if (g_image.titleId != 0 && g_image.titleId != uint32_t(ACME_TITLE_ID))
             Log("WARNING: title ID %08X is not Acme Arsenal (%08X)", g_image.titleId, uint32_t(ACME_TITLE_ID));

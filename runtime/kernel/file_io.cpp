@@ -19,15 +19,14 @@
 #include "runtime/guest.h"
 #include "runtime/kernel/objects.h"
 #include "runtime/memory.h"
+#include "runtime/platform.h"
 #include "runtime/thread.h"
 
 #include <algorithm>
 #include <cctype>
 #include <deque>
-#include <fcntl.h>
+#include <chrono>
 #include <filesystem>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <unordered_map>
 #include <vector>
 
@@ -300,7 +299,7 @@ namespace acme
         struct FileObject final : KernelObject
         {
             std::mutex mutex;
-            int fd = -1;
+            platform::FileHandle fd = platform::kInvalidFile;
             fs::path hostPath;
             std::string guestPath;
             Mount mount{};
@@ -318,8 +317,7 @@ namespace acme
 
             ~FileObject() override
             {
-                if (fd >= 0)
-                    close(fd);
+                platform::CloseFile(fd);
                 if (deleteOnClose)
                 {
                     std::error_code ec;
@@ -354,9 +352,12 @@ namespace acme
             g_dispatchCv.notify_all();
         }
 
-        uint64_t ToFiletime(const struct timespec& ts)
+        // 100-ns intervals since 1601-01-01, as Windows and the Xbox kernel count time.
+        uint64_t ToFiletime(fs::file_time_type t)
         {
-            return uint64_t(ts.tv_sec) * 10000000ull + uint64_t(ts.tv_nsec) / 100 + 116444736000000000ull;
+            const auto sys = std::chrono::file_clock::to_sys(t);
+            const auto ticks = std::chrono::duration_cast<std::chrono::nanoseconds>(sys.time_since_epoch()).count() / 100;
+            return uint64_t(int64_t(ticks) + 116444736000000000ll);
         }
 
         struct HostStat
@@ -370,19 +371,25 @@ namespace acme
         HostStat StatPath(const fs::path& p, bool disc)
         {
             HostStat s;
-            struct stat st{};
-            if (stat(p.c_str(), &st) != 0)
+            std::error_code ec;
+            const fs::file_status status = fs::status(p, ec);
+            if (ec || !fs::exists(status))
                 return s;
+            const bool dir = fs::is_directory(status);
             s.ok = true;
-            s.size = S_ISDIR(st.st_mode) ? 0 : uint64_t(st.st_size);
+            s.size = dir ? 0 : uint64_t(fs::file_size(p, ec));
+            if (ec) s.size = 0;
             s.allocation = (s.size + 0x7FF) & ~0x7FFull; // 2 KiB disc sectors
-            s.ctime = ToFiletime(st.st_ctim);
-            s.atime = ToFiletime(st.st_atim);
-            s.mtime = ToFiletime(st.st_mtim);
-            s.attributes = S_ISDIR(st.st_mode) ? ATTR_DIRECTORY : ATTR_NORMAL;
-            if (disc && !S_ISDIR(st.st_mode))
+            const auto written = fs::last_write_time(p, ec);
+            s.mtime = ec ? 0 : ToFiletime(written);
+            s.ctime = s.atime = s.mtime; // creation/access times are not portable; the game only compares these
+            s.attributes = dir ? ATTR_DIRECTORY : ATTR_NORMAL;
+            if (disc && !dir)
                 s.attributes = ATTR_READONLY;
-            s.inode = st.st_ino;
+            // FileInternalInformation wants a stable per-file id: hash the lower-cased path.
+            std::string key = p.generic_string();
+            std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+            s.inode = std::hash<std::string>{}(key);
             return s;
         }
 
@@ -428,7 +435,7 @@ namespace acme
             auto fail = [&](uint32_t st)
             {
                 Log("NtCreateFile(\"%s\", disp=%u, opts=0x%X) -> %s : 0x%08X",
-                    guestPath.c_str(), disposition, options, r.host.c_str(), st);
+                    guestPath.c_str(), disposition, options, r.host.string().c_str(), st);
                 WriteIosb(iosb, st, 0);
                 return st;
             };
@@ -492,31 +499,32 @@ namespace acme
             }
             else
             {
-                int flags = O_CLOEXEC;
+                platform::OpenMode mode;
                 if (wantWrite && r.mount.writable)
                 {
-                    flags |= O_RDWR;
+                    mode.write = true;
                     file->writable = true;
                 }
-                else
+                else if (wantWrite)
                 {
-                    flags |= O_RDONLY;
-                    if (wantWrite)
-                        Log("note: \"%s\" opened for write on a read-only mount; opening read-only", guestPath.c_str());
+                    Log("note: \"%s\" opened for write on a read-only mount; opening read-only", guestPath.c_str());
                 }
-                if (create) flags |= O_CREAT;
-                if (truncate) flags |= O_TRUNC;
+                mode.create = create;
+                mode.truncate = truncate;
 
-                file->fd = open(r.host.c_str(), flags, 0644);
-                if (file->fd < 0)
-                    return fail(errno == ENOENT ? status::OBJECT_NAME_NOT_FOUND : status::ACCESS_DENIED);
+                file->fd = platform::OpenFile(r.host, mode);
+                if (file->fd == platform::kInvalidFile)
+                {
+                    std::error_code ec;
+                    return fail(fs::exists(r.host, ec) ? status::ACCESS_DENIED : status::OBJECT_NAME_NOT_FOUND);
+                }
             }
 
             const uint32_t handle = CreateHandle(file);
             Write32(handleOut, handle);
             WriteIosb(iosb, status::SUCCESS, information);
             if (LogFileIo())
-                Log("open \"%s\" -> %s = handle 0x%08X", guestPath.c_str(), r.host.c_str(), handle);
+                Log("open \"%s\" -> %s = handle 0x%08X", guestPath.c_str(), r.host.string().c_str(), handle);
             return status::SUCCESS;
         }
 
@@ -552,9 +560,8 @@ namespace acme
                 return file.position;
             if (forWrite && v == WRITE_TO_END_OF_FILE)
             {
-                struct stat st{};
-                fstat(file.fd, &st);
-                return uint64_t(st.st_size);
+                const int64_t size = platform::FileSize(file.fd);
+                return size < 0 ? 0 : uint64_t(size);
             }
             return uint64_t(v);
         }
@@ -624,10 +631,9 @@ PPC_FUNC(__imp__NtReadFile)
         uint8_t* dst = ToHost(buffer);
         while (transferred < length)
         {
-            const ssize_t n = pread(file->fd, dst + transferred, length - transferred, off_t(offset + transferred));
+            const int64_t n = platform::ReadAt(file->fd, dst + transferred, length - transferred, offset + transferred);
             if (n < 0)
             {
-                if (errno == EINTR) continue;
                 st = status::UNSUCCESSFUL;
                 break;
             }
@@ -679,10 +685,9 @@ PPC_FUNC(__imp__NtWriteFile)
         const uint8_t* src = ToHost(buffer);
         while (transferred < length)
         {
-            const ssize_t n = pwrite(file->fd, src + transferred, length - transferred, off_t(offset + transferred));
-            if (n < 0)
+            const int64_t n = platform::WriteAt(file->fd, src + transferred, length - transferred, offset + transferred);
+            if (n <= 0)
             {
-                if (errno == EINTR) continue;
                 st = status::UNSUCCESSFUL;
                 break;
             }
@@ -799,7 +804,7 @@ PPC_FUNC(__imp__NtSetInformationFile)
         break;
     }
     case 20: // FileEndOfFileInformation
-        if (!file->writable || ftruncate(file->fd, off_t(Read64(in))) != 0)
+        if (!file->writable || !platform::Truncate(file->fd, Read64(in)))
             st = status::ACCESS_DENIED;
         break;
     case 30: // FileCompletionInformation { HANDLE Port; PVOID Key; }
@@ -955,8 +960,8 @@ PPC_FUNC(__imp__NtQueryDirectoryFile)
 // NtFlushBuffersFile(HANDLE, PIO_STATUS_BLOCK)
 PPC_FUNC(__imp__NtFlushBuffersFile)
 {
-    if (auto file = LookupHandleAs<FileObject>(ctx.r3.u32); file && file->fd >= 0 && file->writable)
-        fdatasync(file->fd);
+    if (auto file = LookupHandleAs<FileObject>(ctx.r3.u32); file && file->fd != platform::kInvalidFile && file->writable)
+        platform::Flush(file->fd);
     WriteIosb(ctx.r4.u32, status::SUCCESS, 0);
     ctx.r3.u64 = status::SUCCESS;
 }

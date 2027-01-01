@@ -24,7 +24,10 @@
 #    --skip-codegen      skip steps 3-5 (rebuild the runtime against existing ppc/)
 #    --release           CMAKE_BUILD_TYPE=Release (default RelWithDebInfo)
 #    --clean             delete build/ and ppc/*.cpp|h before starting
+#    --windows           also cross-compile the game for Windows (MinGW-w64 +
+#                        Clang) into bin/windows/; the tools still run here
 #    --package           after building, make dist/AcmeArsenalRecomp-linux-x86_64.tar.gz
+#                        (with --windows also dist/AcmeArsenalRecomp-windows-x86_64.zip)
 #    -j N                parallel jobs (default: nproc)
 # =============================================================================
 set -euo pipefail
@@ -42,11 +45,12 @@ BUILD_DIR="build"
 BUILD_TYPE="RelWithDebInfo"
 JOBS="$(nproc 2>/dev/null || echo 4)"
 
-GAME_SOURCE="" PACKAGE=0 FIND_HELPERS=0 AUTOFILL=0 REANALYSE=0 TOOLS_ONLY=0 CODEGEN_ONLY=0 SKIP_CODEGEN=0 CLEAN=0
+GAME_SOURCE="" WINDOWS=0 PACKAGE=0 FIND_HELPERS=0 AUTOFILL=0 REANALYSE=0 TOOLS_ONLY=0 CODEGEN_ONLY=0 SKIP_CODEGEN=0 CLEAN=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --game)         GAME_SOURCE="${2:?--game needs a path}"; shift ;;
         --package)      PACKAGE=1 ;;
+        --windows)      WINDOWS=1 ;;
         --find-helpers) FIND_HELPERS=1 ;;
         --autofill)     AUTOFILL=1 ;;
         --reanalyse)    REANALYSE=1 ;;
@@ -56,7 +60,7 @@ while [[ $# -gt 0 ]]; do
         --release)      BUILD_TYPE="Release" ;;
         --clean)        CLEAN=1 ;;
         -j)             JOBS="$2"; shift ;;
-        -h|--help)      sed -n '2,32p' "$0"; exit 0 ;;
+        -h|--help)      sed -n '2,35p' "$0"; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -203,6 +207,19 @@ cmake --build "$BUILD_DIR" -j "$JOBS" --target AcmeArsenalRecomp
 
 log "done: ./bin/AcmeArsenalRecomp   (run from $ROOT; sandbox mode: --sandbox)"
 
+if (( WINDOWS )); then
+    command -v x86_64-w64-mingw32-g++-posix >/dev/null || die "MinGW-w64 not found (apt install mingw-w64 g++-mingw-w64-x86-64-posix)"
+    command -v ld.lld >/dev/null || die "ld.lld not found (apt install lld-18, or lld)"
+    WIN_BUILD_DIR="build-win"
+    log "configuring the Windows build ($WIN_BUILD_DIR/)"
+    cmake -S . -B "$WIN_BUILD_DIR" -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake \
+        -DCMAKE_BUILD_TYPE="$BUILD_TYPE" -DACME_BIN_DIR="$ROOT/bin/windows" >/dev/null
+    log "building AcmeArsenalRecomp.exe and acme_install.exe (-j $JOBS)"
+    cmake --build "$WIN_BUILD_DIR" -j "$JOBS" --target AcmeArsenalRecomp acme_install
+    log "done: bin/windows/AcmeArsenalRecomp.exe"
+fi
+
 if (( PACKAGE )); then
     ./package.sh "$BUILD_DIR"
+    (( WINDOWS )) && ./package.sh build-win
 fi

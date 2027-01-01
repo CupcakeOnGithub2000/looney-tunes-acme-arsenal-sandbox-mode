@@ -57,6 +57,8 @@ Sanity checks:
 ./build.sh            # analyse, codegen, compile
 ./bin/AcmeArsenalRecomp 2>&1 | tee boot.log
 ```
+On Windows: `.\build.ps1`, then `.\bin\AcmeArsenalRecomp.exe 2>&1 | Tee-Object boot.log`.
+Build and debug on Linux or Windows; the generated code and the runtime are the same.
 - [ ] Read `build/xenonrecomp.log`. Each "unimplemented instruction" becomes a `__builtin_debugtrap()` at that address. Note them; you will hit them as SIGTRAP.
 - [ ] `game/` must contain the **whole extracted disc** (`default.xex` at its root), not only the XEX. It is mounted as `game:\`, `d:\` and `\Device\Cdrom0\`.
 
@@ -89,6 +91,13 @@ gdb --args ./bin/AcmeArsenalRecomp
 (gdb) p/x ctx.r3.u32       # inside a PPC_FUNC: guest registers
 (gdb) x/4wx acme::g_base + 0x82001234   # guest memory is big-endian
 ```
+
+On Windows, open `bin\AcmeArsenalRecomp.exe` in Visual Studio (File → Open → Project/Solution,
+or `devenv /debugexe bin\AcmeArsenalRecomp.exe`) or WinDbg. The clang-cl build writes a PDB next
+to the executable. Break on `acme::Fatal`. Guest traps appear as breakpoint exceptions
+(0x80000003), and guest faults as access violations (0xC0000005). Without a debugger, the
+crash handler prints the same fault description and a symbolised backtrace as on Linux.
+`x/4wx` becomes a Memory window at `acme::g_base + 0x82001234`; remember guest memory is big-endian.
 
 ### 2.5 Iteration loop
 1. Crash → find the guest function in the backtrace → open it in Ghidra.

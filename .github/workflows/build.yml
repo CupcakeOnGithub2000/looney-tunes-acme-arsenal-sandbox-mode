@@ -1,0 +1,120 @@
+# Builds the tools, installer and runtime on Linux and Windows and runs the
+# tests that need no game (the runtime is built against tests/fake_ppc, a
+# stand-in for the XenonRecomp output). No game files are used or needed.
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build clang-18 lld-18 \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev \
+            libxss-dev libwayland-dev libxkbcommon-dev libegl-dev libudev-dev libpulse-dev
+          sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-18 100
+          sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-18 100
+
+      - name: Build XenonAnalyse, XenonRecomp, find_helpers, acme_install
+        run: ./build.sh --tools-only
+
+      - name: Build the runtime against the stand-in code
+        run: |
+          cmake -S . -B build-test -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+            -DACME_PPC_DIR="$PWD/tests/fake_ppc" -DACME_BIN_DIR="$PWD/build-test/bin"
+          cmake --build build-test --target AcmeArsenalRecomp acme_selftest acme_input_test
+
+      - name: Runtime self-test
+        run: ./build-test/acme_selftest < /dev/null
+
+      - name: Input test
+        run: ./build-test/acme_input_test
+
+      - name: Installer test
+        run: |
+          python3 tests/make_test_disc.py acme.iso 575207D2 0
+          python3 tests/make_test_disc.py acme_full.iso 575207D2 FD90000
+          python3 tests/make_test_disc.py other.iso 4D5307E6 0
+          ./bin/acme_install acme.iso --dest out1
+          test -f out1/default.xex && test -f out1/Media/level1.bin
+          ./bin/acme_install acme_full.iso --dest out2
+          test -f out2/default.xex
+          if ./bin/acme_install other.iso --dest out3; then echo "accepted the wrong game"; exit 1; fi
+          test ! -e out3
+
+      - name: Game refuses to start without the game
+        run: |
+          set +e
+          ./build-test/bin/AcmeArsenalRecomp --game-dir nowhere; code=$?
+          set -e
+          test "$code" = 1
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build tools, then the runtime against the stand-in code, then test
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Check { if ($LASTEXITCODE -ne 0) { throw "failed with exit code $LASTEXITCODE" } }
+
+          # Loads the Visual Studio environment and builds the tools with clang-cl.
+          .\build.ps1 -ToolsOnly; Check
+
+          cmake -S . -B build-test -G Ninja -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl `
+            -DACME_PPC_DIR="$PWD/tests/fake_ppc" -DACME_BIN_DIR="$PWD/build-test/bin"; Check
+          cmake --build build-test --target AcmeArsenalRecomp acme_selftest acme_input_test; Check
+
+          Write-Host '--- runtime self-test'
+          cmd /c "build-test\acme_selftest.exe < NUL"; Check
+          Write-Host '--- input test'
+          .\build-test\acme_input_test.exe; Check
+
+          Write-Host '--- installer test'
+          python tests/make_test_disc.py acme.iso 575207D2 0; Check
+          python tests/make_test_disc.py acme_full.iso 575207D2 FD90000; Check
+          python tests/make_test_disc.py other.iso 4D5307E6 0; Check
+          .\bin\acme_install.exe acme.iso --dest out1; Check
+          if (-not (Test-Path out1\default.xex) -or -not (Test-Path out1\Media\level1.bin)) { throw 'install incomplete' }
+          .\bin\acme_install.exe acme_full.iso --dest out2; Check
+          .\bin\acme_install.exe other.iso --dest out3
+          if ($LASTEXITCODE -eq 0 -or (Test-Path out3)) { throw 'accepted the wrong game' }
+
+          Write-Host '--- game refuses to start without the game'
+          .\build-test\bin\AcmeArsenalRecomp.exe --game-dir nowhere
+          if ($LASTEXITCODE -ne 1) { throw "expected exit code 1, got $LASTEXITCODE" }
+
+  windows-cross:
+    # The MinGW-w64 cross build used by ./build.sh --windows.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build clang-18 lld-18 mingw-w64 g++-mingw-w64-x86-64-posix
+          sudo update-alternatives --install /usr/bin/clang clang /usr/bin/clang-18 100
+          sudo update-alternatives --install /usr/bin/clang++ clang++ /usr/bin/clang++-18 100
+          sudo update-alternatives --install /usr/bin/ld.lld ld.lld /usr/bin/ld.lld-18 100
+
+      - name: Cross-compile the runtime and installer for Windows
+        run: |
+          ./build.sh --tools-only
+          cmake -S . -B build-win-test -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake \
+            -DACME_PPC_DIR="$PWD/tests/fake_ppc" -DACME_BIN_DIR="$PWD/build-win-test/bin"
+          cmake --build build-win-test --target AcmeArsenalRecomp acme_install acme_selftest acme_input_test
+          ls -la build-win-test/bin build-win-test/*.exe

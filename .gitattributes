@@ -1,0 +1,5 @@
+# Keep line endings right for each platform's scripts.
+*.sh    text eol=lf
+*.bat   text eol=crlf
+*.ps1   text eol=crlf
+packaging/README-windows.txt text eol=crlf

@@ -11,6 +11,7 @@
 // Before copying anything it checks that default.xex is an XEX2 whose
 // execution header carries title ID 575207D2. Any other game is refused.
 // Nothing is downloaded and no game data ships with this project.
+#include "runtime/platform.h"
 #include <xex.h>
 
 #include <algorithm>
@@ -19,14 +20,11 @@
 #include <cinttypes>
 #include <cstdio>
 #include <cstring>
-#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <set>
 #include <string>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -114,29 +112,21 @@ namespace
     // ---- XDVDFS (Xbox disc file system) ----------------------------------------
     struct Disc
     {
-        int fd = -1;
+        acme::platform::FileHandle fd = acme::platform::kInvalidFile;
         uint64_t partition = 0; // byte offset of the game partition
         uint32_t rootSector = 0, rootSize = 0;
     };
 
-    bool ReadAt(int fd, uint64_t offset, void* dst, size_t size)
+    bool ReadAt(acme::platform::FileHandle fd, uint64_t offset, void* dst, size_t size)
     {
-        uint8_t* p = static_cast<uint8_t*>(dst);
-        while (size > 0)
-        {
-            const ssize_t n = pread(fd, p, size, off_t(offset));
-            if (n < 0 && errno == EINTR) continue;
-            if (n <= 0) return false;
-            p += n; offset += uint64_t(n); size -= size_t(n);
-        }
-        return true;
+        return acme::platform::ReadAt(fd, dst, size, offset) == int64_t(size);
     }
 
     bool OpenImage(const fs::path& path, Disc& image)
     {
-        image.fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
-        if (image.fd < 0)
-            Die("cannot open " + path.string() + ": " + std::strerror(errno));
+        image.fd = acme::platform::OpenFile(path, {});
+        if (image.fd == acme::platform::kInvalidFile)
+            Die("cannot open " + path.string() + ": " + acme::platform::LastErrorMessage());
 
         // Game-partition offsets: XISO (0), XGD2, XGD3, XGD1.
         for (uint64_t partition : { 0x0ull, 0xFD90000ull, 0x2080000ull, 0x18300000ull })
@@ -334,15 +324,15 @@ int main(int argc, char** argv)
         if (fs::equivalent(source, dest, ec))
         {
             WriteMarker(dest, info, source);
-            std::printf("already in place at %s\n", dest.c_str());
+            std::printf("already in place at %s\n", dest.string().c_str());
             return 0;
         }
         checkDest();
         fs::create_directories(dest);
-        std::printf("  copying %s -> %s\n", source.c_str(), dest.c_str());
+        std::printf("  copying %s -> %s\n", source.c_str(), dest.string().c_str());
         fs::copy(source, dest, fs::copy_options::recursive | fs::copy_options::overwrite_existing);
         WriteMarker(dest, info, source);
-        std::printf("installed to %s\n", dest.c_str());
+        std::printf("installed to %s\n", dest.string().c_str());
         return 0;
     }
 
@@ -363,11 +353,11 @@ int main(int argc, char** argv)
     checkDest();
     Progress progress;
     progress.total = TotalSize(image, root);
-    std::printf("  %" PRIu64 " MiB to extract into %s\n", progress.total >> 20, dest.c_str());
+    std::printf("  %" PRIu64 " MiB to extract into %s\n", progress.total >> 20, dest.string().c_str());
     Extract(image, root, dest, progress);
     std::printf("\n");
     WriteMarker(dest, info, source);
-    std::printf("installed to %s\n", dest.c_str());
-    close(image.fd);
+    std::printf("installed to %s\n", dest.string().c_str());
+    acme::platform::CloseFile(image.fd);
     return 0;
 }

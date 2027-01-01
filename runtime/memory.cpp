@@ -3,7 +3,7 @@
 
 #include <cstdlib>
 #include <cstring>
-#include <sys/mman.h>
+#include "runtime/platform.h"
 
 namespace acme
 {
@@ -17,17 +17,15 @@ namespace acme
 
     void MemoryInit()
     {
-        // MAP_NORESERVE: Linux only commits the pages that are touched.
-        void* p = mmap(nullptr, PPC_MEMORY_SIZE, PROT_READ | PROT_WRITE,
-            MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-        if (p == MAP_FAILED)
-            Fatal("failed to reserve 4 GiB of guest address space (check `ulimit -v`)");
+        void* p = platform::ReserveMemory(PPC_MEMORY_SIZE);
+        if (p == nullptr)
+            Fatal("failed to reserve 4 GiB of guest address space (%s)", platform::LastErrorMessage().c_str());
 
         g_base = static_cast<uint8_t*>(p);
 
         const char* noGuard = std::getenv("ACME_NO_NULL_GUARD");
         if (noGuard == nullptr || noGuard[0] == '0')
-            mprotect(g_base, 0x10000, PROT_NONE);
+            platform::ProtectNoAccess(g_base, 0x10000);
 
         g_virtualHeap.Init(kVirtualHeapBegin, kVirtualHeapEnd);
         g_physicalHeap.Init(kPhysicalHeapBegin, kPhysicalHeapEnd);

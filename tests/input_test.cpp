@@ -3,7 +3,9 @@
 // and no controller.
 //   cmake --build build --target acme_input_test && ./build/acme_input_test
 #include "runtime/input/input.h"
+#include "runtime/platform.h"
 
+#define SDL_MAIN_HANDLED
 #include <SDL.h>
 
 #include <cstdarg>
@@ -150,7 +152,8 @@ int main(int argc, char** argv)
         Check(a.buttons == d.buttons && a.ly == d.ly && a.rightTrigger == d.rightTrigger,
             "shipped config matches the built-in defaults");
 
-        const char* custom = "/tmp/acme_input_test.toml";
+        const std::string customPath = (std::filesystem::temp_directory_path() / "acme_input_test.toml").string();
+        const char* custom = customPath.c_str();
         {
             std::ofstream out(custom);
             out << "[keyboard_mouse]\nuser_index = 2\ninvert_y = true\nmouse_sensitivity = 2.0\n"
@@ -209,7 +212,7 @@ int main(int argc, char** argv)
         Options o;
         o.headless = true;
         o.bindings = configPath;
-        setenv("SDL_JOYSTICK_DISABLE_UDEV", "1", 0);
+        acme::platform::SetEnv("SDL_JOYSTICK_DISABLE_UDEV", "1");
         const bool ok = Init(o);
         Check(ok, "SDL starts headless (controllers only)");
         if (ok)
