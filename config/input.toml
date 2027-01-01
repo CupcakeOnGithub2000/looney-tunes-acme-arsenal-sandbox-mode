@@ -1,0 +1,64 @@
+# Keyboard & mouse bindings for Looney Tunes: Acme Arsenal (recompiled).
+#
+# Controllers need no setup: Xbox, PlayStation, Switch Pro and most other pads
+# work as soon as they are plugged in, and take players 1-4 in the order they
+# connect. Keyboard & mouse act as a virtual Xbox 360 pad for one player and
+# can be used at the same time as a controller in that slot.
+#
+# Key names are SDL key names: "W", "Space", "Left Shift", "Left Ctrl",
+# "Left Alt", "Tab", "Escape", "Return", "Up", "Keypad 8", "F5", ...
+# Mouse inputs: "Mouse Left", "Mouse Right", "Mouse Middle", "Mouse X1",
+# "Mouse X2", "Wheel Up", "Wheel Down".
+# Each control takes one name or a list of names.
+#
+# Window keys (fixed): F1 releases or captures the mouse; F11 or Alt+Enter
+# toggles fullscreen.
+
+[keyboard_mouse]
+enabled = true
+user_index = 0            # 0 = player 1 ... 3 = player 4
+mouse_look = true         # mouse motion drives the right stick (camera / aim)
+mouse_sensitivity = 1.0
+invert_y = false
+capture_mouse = true      # hide and lock the cursor while playing (click the window to capture)
+walk_keys = ["Left Alt"]  # hold to move at walk_scale speed
+walk_scale = 0.5
+
+[bindings]
+# Left stick (move)
+ls_up    = "W"
+ls_down  = "S"
+ls_left  = "A"
+ls_right = "D"
+
+# Right stick (camera / aim). The mouse also drives it when mouse_look is on.
+rs_up    = "I"
+rs_down  = "K"
+rs_left  = "J"
+rs_right = "L"
+
+# Face buttons
+a = "Space"
+b = ["Left Ctrl", "C"]
+x = "E"
+y = "R"
+
+# Shoulders and triggers
+lb = ["Q", "Wheel Up"]
+rb = ["F", "Wheel Down"]
+lt = "Mouse Right"
+rt = "Mouse Left"
+
+# Stick clicks
+lthumb = "Left Shift"
+rthumb = ["Mouse Middle", "V"]
+
+# D-pad
+dpad_up    = ["Up", "1"]
+dpad_down  = ["Down", "2"]
+dpad_left  = ["Left", "3"]
+dpad_right = ["Right", "4"]
+
+# Menu
+start = ["Escape", "Return"]
+back  = "Tab"

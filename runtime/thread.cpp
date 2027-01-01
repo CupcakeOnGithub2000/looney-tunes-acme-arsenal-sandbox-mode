@@ -3,6 +3,7 @@
 #include "runtime/memory.h"
 
 #include <algorithm>
+#include <thread>
 #include <atomic>
 #include <csetjmp>
 
@@ -144,6 +145,16 @@ namespace acme
         StartHostThread(thread);
         pthread_join(thread->host, nullptr);
         return thread->exitCode;
+    }
+
+    void StartEntryPoint(uint32_t entry, uint32_t stackSize, void (*onExit)(uint32_t exitCode))
+    {
+        std::thread([entry, stackSize, onExit]
+        {
+            const uint32_t code = RunEntryPoint(entry, stackSize);
+            if (onExit)
+                onExit(code);
+        }).detach();
     }
 
     void ResumeGuestThread(GuestThread& thread, uint32_t* previousCount)

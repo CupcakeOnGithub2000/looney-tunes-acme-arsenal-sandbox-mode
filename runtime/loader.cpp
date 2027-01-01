@@ -180,8 +180,41 @@ namespace acme
             Fatal("cannot read %s (run from the project root, or pass --xex)", path.c_str());
 
         const uint8_t* xex = g_image.file.data();
-        if (std::memcmp(xex, "XEX2", 4) != 0)
+        if (g_image.file.size() < 0x18 || std::memcmp(xex, "XEX2", 4) != 0)
             Fatal("%s is not an XEX2 file", path.c_str());
+
+        // XenonUtils trusts the headers; check them first so a truncated or
+        // damaged dump is reported instead of crashing the loader.
+        {
+            const size_t fileSize = g_image.file.size();
+            const uint32_t headerSize = ReadBE32(xex + 0x08);
+            const uint32_t securityOffset = ReadBE32(xex + 0x10);
+            const uint32_t headerCount = ReadBE32(xex + 0x14);
+            auto damaged = [&](const char* why)
+            {
+                Fatal("%s is damaged or incomplete (%s). Re-dump the disc and reinstall it with acme_install.",
+                    path.c_str(), why);
+            };
+            if (headerSize > fileSize || 0x18 + uint64_t(headerCount) * 8 > headerSize)
+                damaged("header table out of range");
+            if (uint64_t(securityOffset) + 0x184 > headerSize)
+                damaged("security info out of range");
+            if (uint64_t(securityOffset) + 0x184 + uint64_t(ReadBE32(xex + securityOffset + 0x180)) * 0x18 > headerSize)
+                damaged("page descriptors out of range");
+            if (ReadBE32(xex + securityOffset + 4) == 0)
+                damaged("image size is zero");
+            bool hasFileFormat = false;
+            for (uint32_t i = 0; i < headerCount; i++)
+            {
+                const uint32_t key = ReadBE32(xex + 0x18 + i * 8);
+                const uint32_t value = ReadBE32(xex + 0x18 + i * 8 + 4);
+                if ((key & 0xFF) > 1 && value >= headerSize)
+                    damaged("optional header out of range");
+                hasFileFormat |= key == 0x000003FF; // XEX_HEADER_FILE_FORMAT_INFO
+            }
+            if (!hasFileFormat)
+                damaged("no file format header");
+        }
 
         Image image = Image::ParseImage(xex, g_image.file.size());
         if (image.data == nullptr)

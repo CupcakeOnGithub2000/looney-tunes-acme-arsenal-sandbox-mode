@@ -103,7 +103,9 @@ The console maps 0xA0000000, 0xC0000000 and 0xE0000000 onto the same RAM. The ru
 
 ### 2.8 What this starter does not do (the next milestones)
 - **Graphics:** D3D/Xenos is not emulated. Reaching a crash in `Vd*`/GPU MMIO is progress. The usual route, as in Unleashed Recompiled, is to replace the game's D3D-layer functions with `PPC_FUNC(sub_...)` overrides that drive a host renderer. Shaders go through XenosRecomp.
-- **Audio / XMA, input, saves/XContent, networking**: stubbed.
+- **Audio / XMA, saves/XContent, networking**: stubbed.
+- **Input is done** (runtime/input, docs/CONTROLS.md): `XamInputGetState`, `GetCapabilities`, `SetState` (rumble) and `GetKeystroke(Ex)` are backed by SDL2 controllers and keyboard & mouse. If the game reads input some other way (check the import list in `ppc/ppc_recomp_shared.h` for other `XamInput*` calls), implement those in `runtime/kernel/xam.cpp`.
+- **The window** belongs to the main thread (SDL requires it); the game runs on its own thread. A renderer should present into `input::` window's surface from the game's present call, in place of the placeholder clear in `Present()`.
 
 ---
 

@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # =============================================================================
 #  Acme Arsenal (575207D2) recompilation pipeline, Linux, Clang + Ninja.
+#  Needs your own copy of the Xbox 360 game (disc image or extracted disc).
 #
+#    0. install the game (--game)          -> game/   (title ID checked)
 #    1. clone XenonRecomp (pinned)         -> tools/XenonRecomp
-#    2. build XenonAnalyse, XenonRecomp, find_helpers
+#    2. build XenonAnalyse, XenonRecomp, find_helpers, acme_install
 #    3. check the helper addresses in config/575207D2.toml
 #    4. XenonAnalyse: jump tables           -> config/575207D2_switch_tables.toml
 #    5. XenonRecomp: C++ codegen            -> ppc/
@@ -12,6 +14,8 @@
 #  Run from anywhere; every path is relative to the project root.
 #
 #  Options:
+#    --game PATH         install the game from your disc image (.iso) or an
+#                        extracted disc folder into game/ first
 #    --find-helpers      print helper addresses found in game/default.xex and stop
 #    --autofill          with --find-helpers: write them into the TOML (zeros only)
 #    --reanalyse         regenerate the switch-table TOML (the old one is backed up)
@@ -20,6 +24,7 @@
 #    --skip-codegen      skip steps 3-5 (rebuild the runtime against existing ppc/)
 #    --release           CMAKE_BUILD_TYPE=Release (default RelWithDebInfo)
 #    --clean             delete build/ and ppc/*.cpp|h before starting
+#    --package           after building, make dist/AcmeArsenalRecomp-linux-x86_64.tar.gz
 #    -j N                parallel jobs (default: nproc)
 # =============================================================================
 set -euo pipefail
@@ -37,9 +42,11 @@ BUILD_DIR="build"
 BUILD_TYPE="RelWithDebInfo"
 JOBS="$(nproc 2>/dev/null || echo 4)"
 
-FIND_HELPERS=0 AUTOFILL=0 REANALYSE=0 TOOLS_ONLY=0 CODEGEN_ONLY=0 SKIP_CODEGEN=0 CLEAN=0
+GAME_SOURCE="" PACKAGE=0 FIND_HELPERS=0 AUTOFILL=0 REANALYSE=0 TOOLS_ONLY=0 CODEGEN_ONLY=0 SKIP_CODEGEN=0 CLEAN=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --game)         GAME_SOURCE="${2:?--game needs a path}"; shift ;;
+        --package)      PACKAGE=1 ;;
         --find-helpers) FIND_HELPERS=1 ;;
         --autofill)     AUTOFILL=1 ;;
         --reanalyse)    REANALYSE=1 ;;
@@ -49,7 +56,7 @@ while [[ $# -gt 0 ]]; do
         --release)      BUILD_TYPE="Release" ;;
         --clean)        CLEAN=1 ;;
         -j)             JOBS="$2"; shift ;;
-        -h|--help)      sed -n '2,27p' "$0"; exit 0 ;;
+        -h|--help)      sed -n '2,32p' "$0"; exit 0 ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
     esac
     shift
@@ -93,8 +100,8 @@ configure() {
 # ---- 2. tools ----------------------------------------------------------------
 log "configuring ($BUILD_TYPE)"
 configure
-log "building XenonAnalyse, XenonRecomp, find_helpers"
-cmake --build "$BUILD_DIR" -j "$JOBS" --target XenonAnalyse XenonRecomp find_helpers
+log "building XenonAnalyse, XenonRecomp, find_helpers, acme_install"
+cmake --build "$BUILD_DIR" -j "$JOBS" --target XenonAnalyse XenonRecomp find_helpers acme_install
 
 XENON_ANALYSE="$BUILD_DIR/XenonRecomp/XenonAnalyse/XenonAnalyse"
 XENON_RECOMP="$BUILD_DIR/XenonRecomp/XenonRecomp/XenonRecomp"
@@ -103,7 +110,17 @@ PPC_CONTEXT_H="tools/XenonRecomp/XenonUtils/ppc_context.h"
 
 (( TOOLS_ONLY )) && { log "tools built"; exit 0; }
 
-[[ -f "$XEX" ]] || die "$XEX not found. Put your decrypted default.xex (and the rest of the extracted disc) in game/"
+# ---- game files (your own copy; nothing is downloaded) --------------------------
+if [[ -n "$GAME_SOURCE" ]]; then
+    log "installing the game from $GAME_SOURCE"
+    ./bin/acme_install "$GAME_SOURCE" --dest game $( [[ -f "$XEX" ]] && echo --force )
+fi
+if [[ ! -f "$XEX" ]]; then
+    die "the game is not installed. This project needs your own copy of Looney Tunes: Acme Arsenal (Xbox 360):
+       ./build.sh --game /path/to/acme-arsenal.iso      (disc image)
+       ./build.sh --game /path/to/extracted-disc/       (folder with default.xex)"
+fi
+./bin/acme_install game --verify-only >/dev/null || die "$XEX is not Looney Tunes: Acme Arsenal (575207D2); see the message above"
 log "input: $XEX  sha256 $(sha256sum "$XEX" | cut -c1-16)…"
 
 # With a title update configured, analyse the patched XEX.
@@ -185,3 +202,7 @@ log "building AcmeArsenalRecomp (-j $JOBS)"
 cmake --build "$BUILD_DIR" -j "$JOBS" --target AcmeArsenalRecomp
 
 log "done: ./bin/AcmeArsenalRecomp   (run from $ROOT; sandbox mode: --sandbox)"
+
+if (( PACKAGE )); then
+    ./package.sh "$BUILD_DIR"
+fi

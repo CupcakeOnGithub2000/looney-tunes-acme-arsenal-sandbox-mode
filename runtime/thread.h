@@ -48,6 +48,9 @@ namespace acme
 
     // Runs the XEX entry point on a guest thread and blocks until it returns.
     uint32_t RunEntryPoint(uint32_t entry, uint32_t stackSize);
+    // Starts the entry point on its own thread; `onExit` runs on that thread
+    // when the entry point returns. The main thread stays free for the window.
+    void StartEntryPoint(uint32_t entry, uint32_t stackSize, void (*onExit)(uint32_t exitCode));
 
     void ResumeGuestThread(GuestThread& thread, uint32_t* previousCount = nullptr);
     void SuspendGuestThread(GuestThread& thread, uint32_t* previousCount = nullptr);

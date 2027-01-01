@@ -34,6 +34,8 @@ set(ACME_PPC_OPT_LEVEL "-O2" CACHE STRING
     "Optimisation for the generated PPC code in every configuration. -O0 makes\
  stack frames so large that deep guest recursion overflows the host stack.")
 option(ACME_NATIVE_ARCH "Compile the generated code with -march=native (else -march=sandybridge)" OFF)
+option(ACME_PORTABLE "Link libstdc++/libgcc statically so the package runs on other distributions" ON)
+option(ACME_SYSTEM_SDL2 "Use the system SDL2 instead of building the pinned release (release builds bundle SDL2)" OFF)
 
 # -----------------------------------------------------------------------------
 # XenonRecomp tree (provides XenonAnalyse, XenonRecomp, XenonUtils and simde).
@@ -52,6 +54,56 @@ add_subdirectory("${XENONRECOMP_DIR}" "${CMAKE_BINARY_DIR}/XenonRecomp" EXCLUDE_
 add_executable(find_helpers tools/find_helpers/find_helpers.cpp)
 target_compile_features(find_helpers PRIVATE cxx_std_20)
 target_link_libraries(find_helpers PRIVATE XenonUtils)
+
+# Installer: checks and installs the user's own copy of the game into game/.
+add_executable(acme_install tools/installer/acme_install.cpp)
+target_compile_features(acme_install PRIVATE cxx_std_20)
+target_link_libraries(acme_install PRIVATE XenonUtils)
+set_target_properties(acme_install PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
+if(ACME_PORTABLE)
+    target_link_options(acme_install PRIVATE -static-libstdc++ -static-libgcc)
+endif()
+
+# -----------------------------------------------------------------------------
+# SDL2: window, game controllers (hot-plug, rumble, Xbox/PlayStation/Switch
+# mappings) and keyboard & mouse. Built statically from a pinned, hashed
+# release so the downloadable build needs no SDL on the player's machine.
+# X11 and Wayland are loaded at run time, so only their headers are needed here.
+# -----------------------------------------------------------------------------
+if(ACME_SYSTEM_SDL2)
+    find_package(SDL2 REQUIRED CONFIG)
+    if(TARGET SDL2::SDL2-static)
+        set(ACME_SDL2_TARGET SDL2::SDL2-static)
+    else()
+        set(ACME_SDL2_TARGET SDL2::SDL2)
+    endif()
+else()
+    include(FetchContent)
+    set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+    set(SDL_STATIC ON CACHE BOOL "" FORCE)
+    set(SDL_TEST OFF CACHE BOOL "" FORCE)
+    set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+    set(SDL_STATIC_PIC ON CACHE BOOL "" FORCE)
+    FetchContent_Declare(SDL2
+        URL https://github.com/libsdl-org/SDL/archive/refs/tags/release-2.32.10.tar.gz
+        URL_HASH SHA256=03f9d7c191a837525c9cda6406af2f2e48be02b5e7eb03d949cc9f1e9ca41c8b
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        EXCLUDE_FROM_ALL)
+    FetchContent_MakeAvailable(SDL2)
+    set(ACME_SDL2_TARGET SDL2::SDL2-static)
+endif()
+
+# Controllers + keyboard & mouse. Independent of the generated code, so it
+# builds and is tested before codegen.
+find_package(Threads REQUIRED)
+add_library(AcmeInput STATIC runtime/input/input.cpp)
+target_include_directories(AcmeInput PUBLIC "${CMAKE_SOURCE_DIR}")
+target_compile_features(AcmeInput PUBLIC cxx_std_20)
+target_link_libraries(AcmeInput PUBLIC ${ACME_SDL2_TARGET} tomlplusplus::tomlplusplus Threads::Threads)
+
+#   cmake --build build --target acme_input_test && ./build/acme_input_test
+add_executable(acme_input_test EXCLUDE_FROM_ALL tests/input_test.cpp)
+target_link_libraries(acme_input_test PRIVATE AcmeInput)
 
 # -----------------------------------------------------------------------------
 # Stage 2: recompiled code + runtime
@@ -131,9 +183,8 @@ target_include_directories(AcmeRuntime PUBLIC
     "${XENONRECOMP_DIR}/XenonUtils/xbox")
 target_compile_features(AcmeRuntime PUBLIC cxx_std_20)
 target_compile_definitions(AcmeRuntime PUBLIC ACME_TITLE_ID=0x${ACME_TITLE_ID})
-find_package(Threads REQUIRED)
 target_link_libraries(AcmeRuntime PUBLIC
-    acme_ppc_flags XenonUtils tomlplusplus::tomlplusplus Threads::Threads ${CMAKE_DL_LIBS})
+    acme_ppc_flags XenonUtils AcmeInput tomlplusplus::tomlplusplus Threads::Threads ${CMAKE_DL_LIBS})
 
 # Object libraries only hand their objects to direct dependents, so each
 # executable lists both AcmePPC and AcmeRuntime.
@@ -143,6 +194,23 @@ target_link_libraries(AcmeArsenalRecomp PRIVATE AcmeRuntime AcmePPC)
 set_target_properties(AcmeArsenalRecomp PROPERTIES
     ENABLE_EXPORTS ON
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/bin")
+if(ACME_PORTABLE)
+    target_link_options(AcmeArsenalRecomp PRIVATE -static-libstdc++ -static-libgcc)
+endif()
+
+# -----------------------------------------------------------------------------
+# Downloadable package: ./package.sh, or
+#   cmake --install build --prefix dist/AcmeArsenalRecomp
+# The package holds the executable, the installer, configs and docs. It never
+# holds game data: players install their own copy with acme_install.
+# -----------------------------------------------------------------------------
+install(TARGETS AcmeArsenalRecomp acme_install RUNTIME DESTINATION .)
+install(FILES config/input.toml config/sandbox.toml DESTINATION config)
+install(FILES docs/PLAYING.md docs/CONTROLS.md docs/SANDBOX.md DESTINATION docs)
+install(FILES packaging/README.txt DESTINATION .)
+install(PROGRAMS packaging/play.sh packaging/install-game.sh DESTINATION .)
+install(DIRECTORY DESTINATION game)
+install(DIRECTORY DESTINATION userdata)
 
 # Runtime self-test: file I/O and sandbox hooks, no XEX needed.
 #   cmake --build build --target acme_selftest && ./build/acme_selftest
