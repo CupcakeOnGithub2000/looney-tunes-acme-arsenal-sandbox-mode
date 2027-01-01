@@ -181,6 +181,28 @@ namespace acme::platform
     void SetEnv(const char* name, const char* value) { _putenv_s(name, value); }
     uint32_t ProcessId() { return uint32_t(GetCurrentProcessId()); }
 
+    bool ReadStdinLine(std::string& line)
+    {
+        line.clear();
+        HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+        if (in == nullptr || in == INVALID_HANDLE_VALUE)
+            return false;
+        bool any = false;
+        for (;;)
+        {
+            char c;
+            DWORD got = 0;
+            if (!ReadFile(in, &c, 1, &got, nullptr) || got == 0)
+                return any;
+            any = true;
+            if (c == '\n')
+                break;
+            if (c != '\r')
+                line.push_back(c);
+        }
+        return true;
+    }
+
     std::filesystem::path ExecutableDirectory()
     {
         wchar_t buffer[MAX_PATH * 4];
@@ -394,6 +416,27 @@ namespace acme::platform
 
     void SetEnv(const char* name, const char* value) { setenv(name, value, 1); }
     uint32_t ProcessId() { return uint32_t(getpid()); }
+
+    bool ReadStdinLine(std::string& line)
+    {
+        line.clear();
+        bool any = false;
+        for (;;)
+        {
+            char c;
+            const ssize_t got = read(STDIN_FILENO, &c, 1);
+            if (got < 0 && errno == EINTR)
+                continue;
+            if (got <= 0)
+                return any;
+            any = true;
+            if (c == '\n')
+                break;
+            if (c != '\r')
+                line.push_back(c);
+        }
+        return true;
+    }
 
     std::filesystem::path ExecutableDirectory()
     {

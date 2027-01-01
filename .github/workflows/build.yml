@@ -14,6 +14,7 @@ permissions:
 jobs:
   linux:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
 
@@ -62,6 +63,7 @@ jobs:
 
   windows:
     runs-on: windows-2022
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
 
@@ -79,7 +81,12 @@ jobs:
           cmake --build build-test --target AcmeArsenalRecomp acme_selftest acme_input_test; Check
 
           Write-Host '--- runtime self-test'
-          cmd /c "build-test\acme_selftest.exe < NUL"; Check
+          Set-Content NUL_INPUT.txt -Value '' -NoNewline
+          # Time-limited, so a hang fails the job instead of stalling it.
+          $p = Start-Process build-test\acme_selftest.exe -NoNewWindow -PassThru -RedirectStandardInput NUL_INPUT.txt
+          $null = $p.Handle   # keeps the exit code readable after the process ends
+          if (-not $p.WaitForExit(120000)) { $p.Kill(); throw 'acme_selftest hung' }
+          if ($p.ExitCode -ne 0) { throw "acme_selftest failed ($($p.ExitCode))" }
           Write-Host '--- input test'
           .\build-test\acme_input_test.exe; Check
 
@@ -100,6 +107,7 @@ jobs:
   windows-cross:
     # The MinGW-w64 cross build used by ./build.sh --windows.
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
 

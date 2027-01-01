@@ -56,6 +56,12 @@ namespace acme::platform
     // Directory holding the running executable.
     std::filesystem::path ExecutableDirectory();
 
+    // One line from standard input, without the line ending; false at end of
+    // input. Reads the OS handle directly, not through std::cin or stdio, so a
+    // thread blocked here holds no C runtime lock (exit() on Windows would
+    // otherwise wait for it forever). Use only this to read stdin.
+    bool ReadStdinLine(std::string& line);
+
     // ---- Crash reporting --------------------------------------------------------
     // `describe` is called with the faulting address (0 if unknown) and a short
     // reason, then a backtrace is printed. Installs process-wide handlers.

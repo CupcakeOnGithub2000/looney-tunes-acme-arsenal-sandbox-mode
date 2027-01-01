@@ -246,7 +246,15 @@ int main()
     Check(character.u32 == 3, "other players keep their character");
     Check(SandboxWeaponUnlockedHook(r3) && r3.u32 == 1, "weapon-unlocked hook forces TRUE and returns early");
 
-    fs::remove_all(root);
+    std::fprintf(stderr, "selftest: cleaning up\n");
+    std::error_code ec;
+    fs::remove_all(root, ec);
+    if (ec)
+        std::fprintf(stderr, "selftest: could not remove %s: %s\n", root.string().c_str(), ec.message().c_str());
     std::printf("%s (%d failure%s)\n", g_failures ? "FAILED" : "ALL PASSED", g_failures, g_failures == 1 ? "" : "s");
-    return g_failures ? 1 : 0;
+    // Detached runtime threads (I/O completion dispatcher, sandbox console) are
+    // still running. Leave the way the game does, without static destructors
+    // that would tear down state those threads use.
+    std::fflush(nullptr);
+    std::_Exit(g_failures ? 1 : 0);
 }

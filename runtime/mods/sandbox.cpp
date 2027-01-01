@@ -1,6 +1,7 @@
 #include "runtime/mods/sandbox.h"
 #include "runtime/guest.h"
 #include "runtime/memory.h"
+#include "runtime/platform.h"
 
 #include <toml++/toml.hpp>
 
@@ -9,7 +10,6 @@
 #include <cstring>
 #include <cstdio>
 #include <fstream>
-#include <iostream>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -182,7 +182,7 @@ namespace acme::sandbox
             std::printf("pick %s [number or name, Enter = let the game choose]: ", title);
             std::fflush(stdout);
             std::string line;
-            if (!std::getline(std::cin, line) || line.empty())
+            if (!platform::ReadStdinLine(line) || line.empty())
                 return -1;
             const int i = FindEntry(list, line);
             if (i < 0)
@@ -209,7 +209,7 @@ namespace acme::sandbox
         {
             std::printf("[sandbox] console ready. Type 'help' for commands.\n");
             std::string line;
-            while (std::getline(std::cin, line))
+            while (platform::ReadStdinLine(line))
             {
                 std::string cmd, arg;
                 const size_t sp = line.find(' ');
