@@ -2,8 +2,10 @@
 //     ./bin/AcmeArsenalRecomp [options]
 #include "runtime/crash.h"
 #include "runtime/guest.h"
+#include "runtime/gpu/gpu.h"
 #include "runtime/input/input.h"
 #include "runtime/kernel/kernel.h"
+#include "runtime/kernel/video.h"
 #include "runtime/loader.h"
 #include "runtime/memory.h"
 #include "runtime/mods/sandbox.h"
@@ -11,11 +13,13 @@
 #include "runtime/thread.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <string_view>
+#include <thread>
 
 namespace
 {
@@ -32,6 +36,8 @@ namespace
             "  --fullscreen               start fullscreen (F11 or Alt+Enter toggles)\n"
             "  --input-config <path>      keyboard & mouse bindings (default: config/input.toml)\n"
             "  --headless                 no window; controllers only\n"
+            "  --gpu-threads <n>          software GPU threads (default: one per CPU core)\n"
+            "  --gpu-stats                log draw / pixel / frame counts every 5 seconds\n"
             "\n"
             "Sandbox mode (docs/SANDBOX.md):\n"
             "  --sandbox                  enable sandbox mode; asks for stage and character before boot\n"
@@ -46,7 +52,9 @@ namespace
             "  ACME_LOG_IO=1              log every file open/read/write and APC\n"
             "  ACME_ASYNC_PENDING=1       async reads return STATUS_PENDING instead of STATUS_SUCCESS\n"
             "  ACME_TRAP_UNIMPLEMENTED=1  debug-trap on every unimplemented import call\n"
-            "  ACME_NO_NULL_GUARD=1       map guest page 0 instead of faulting on it\n");
+            "  ACME_NO_NULL_GUARD=1       map guest page 0 instead of faulting on it\n"
+            "  ACME_LOG_GPU=1             log GPU swaps, resolves and the first frames' draws\n"
+            "  ACME_SWAP_RB=1             show red and blue exchanged (docs/GRAPHICS.md)\n");
     }
 }
 
@@ -58,6 +66,8 @@ int main(int argc, char** argv)
     sandbox::Options sandboxOptions;
     bool listSandbox = false;
     input::Options inputOptions;
+    gpu::Options gpuOptions;
+    bool gpuStats = false;
 
     for (int i = 1; i < argc; i++)
     {
@@ -85,6 +95,8 @@ int main(int argc, char** argv)
         else if (arg == "--fullscreen") inputOptions.fullscreen = true;
         else if (arg == "--headless") inputOptions.headless = true;
         else if (arg == "--input-config") inputOptions.bindings = value();
+        else if (arg == "--gpu-threads") gpuOptions.workerThreads = unsigned(std::strtoul(value(), nullptr, 10));
+        else if (arg == "--gpu-stats") gpuStats = true;
         else
         {
             std::fprintf(stderr, "unknown option %s\n\n", argv[i]);
@@ -135,6 +147,32 @@ int main(int argc, char** argv)
     if (!input::Init(inputOptions))
         Log("input unavailable; the game will see no controllers");
 
+    // Software Xenos GPU: runs the game's command buffers, shaders and
+    // resolves on host threads and hands finished frames to the window.
+    gpuOptions.interrupt = video::DispatchInterrupt;
+    gpuOptions.present = [](gpu::Frame&& frame)
+    {
+        input::SubmitFrame(frame.width, frame.height, std::move(frame.pixels));
+    };
+    gpu::Init(gpuOptions);
+    if (gpuStats)
+    {
+        std::thread([]
+        {
+            gpu::Stats last{};
+            for (;;)
+            {
+                std::this_thread::sleep_for(std::chrono::seconds(5));
+                const gpu::Stats now = gpu::GetStats();
+                Log("gpu: %.1f fps, %llu draws, %llu primitives, %llu pixels, %llu resolves in the last 5 s",
+                    double(now.swaps - last.swaps) / 5.0, (unsigned long long)(now.draws - last.draws),
+                    (unsigned long long)(now.primitives - last.primitives), (unsigned long long)(now.pixels - last.pixels),
+                    (unsigned long long)(now.resolves - last.resolves));
+                last = now;
+            }
+        }).detach();
+    }
+
     static std::atomic<bool> s_running{ true };
     static std::atomic<uint32_t> s_exitCode{ 0 };
     Log("calling entry point 0x%08X", g_image.entry);
@@ -147,11 +185,13 @@ int main(int argc, char** argv)
 
     // SDL needs the main thread for the window and controller events.
     const bool closedByUser = !input::RunEventLoop([] { return s_running.load(); });
+    video::Shutdown();
     input::Shutdown();
     if (closedByUser)
     {
         Log("window closed");
-        std::_Exit(0); // guest threads are still running; don't run their destructors
+        std::_Exit(0); // guest and GPU threads are still running; don't run their destructors
     }
+    gpu::Shutdown();
     return int(s_exitCode.load());
 }

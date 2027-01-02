@@ -7,11 +7,14 @@
 
 #define SDL_MAIN_HANDLED
 #include <SDL.h>
+#include <algorithm>
+#include <chrono>
 
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <string_view>
 #include <vector>
 
 namespace acme
@@ -268,6 +271,58 @@ int main(int argc, char** argv)
             pump = 0;
             RunEventLoop([&] { return ++pump < 10; });
             Check(!GetState(0).connected && GetState(1).connected, "unplugging player 1 keeps player 2 in its slot");
+            Shutdown();
+        }
+    }
+
+    // ---- Window path: a GPU frame is shown, aspect-fitted (SDL offscreen driver) ----
+    {
+        bool haveOffscreen = false;
+        for (int i = 0; i < SDL_GetNumVideoDrivers(); i++)
+            haveOffscreen |= std::string_view(SDL_GetVideoDriver(i)) == "offscreen";
+        acme::platform::SetEnv("SDL_VIDEODRIVER", "offscreen");
+        acme::platform::SetEnv("SDL_RENDER_DRIVER", "software");
+        Options o;
+        o.bindings = configPath;
+        if (!haveOffscreen)
+            std::printf("[SKIP] window path: this SDL build has no offscreen video driver\n");
+        const bool ok = haveOffscreen && Init(o);
+        if (haveOffscreen)
+            Check(ok, "window opens (offscreen driver)");
+        if (ok)
+        {
+            // A 32x18 frame (16:9): left half red, right half blue.
+            std::vector<uint32_t> pixels(32 * 18);
+            for (int y = 0; y < 18; y++)
+                for (int x = 0; x < 32; x++)
+                    pixels[y * 32 + x] = x < 16 ? 0xFF0000FFu : 0xFFFF0000u; // ABGR8888: R in the low byte
+            SubmitFrame(32, 18, std::move(pixels));
+            SubmitFrame(0, 0, {}); // ignored
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(150);
+            RunEventLoop([&] { return std::chrono::steady_clock::now() < until; });
+
+            SDL_Window* window = nullptr;
+            for (Uint32 id = 1; id < 64 && !window; id++)
+                window = SDL_GetWindowFromID(id);
+            SDL_Renderer* renderer = window ? SDL_GetRenderer(window) : nullptr;
+            int w = 0, h = 0;
+            if (renderer)
+                SDL_GetRendererOutputSize(renderer, &w, &h);
+            std::vector<uint32_t> shot(size_t(std::max(w, 1)) * std::max(h, 1));
+            const bool read = renderer &&
+                SDL_RenderReadPixels(renderer, nullptr, SDL_PIXELFORMAT_ABGR8888, shot.data(), w * 4) == 0;
+            Check(read, "window pixels can be read back");
+            if (read)
+            {
+                auto at = [&](int x, int y) { return shot[size_t(y) * w + x] & 0x00FFFFFFu; };
+                Check(at(w / 4, h / 2) == 0x0000FF && at(3 * w / 4, h / 2) == 0xFF0000,
+                      "the submitted frame fills the window (red left, blue right)");
+                // A 16:9 frame in a non-16:9 window leaves bars of the clear colour.
+                const bool wide = w * 9 > h * 16;
+                const uint32_t edge = wide ? at(0, h / 2) : at(w / 2, 0);
+                Check(w * 9 == h * 16 || edge == ((0x10u << 16) | (0x0Cu << 8) | 0x0Cu),
+                      "letterbox / pillarbox bars are the clear colour");
+            }
             Shutdown();
         }
     }

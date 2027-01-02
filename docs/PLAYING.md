@@ -54,6 +54,7 @@ Run from source in the project root. Options go after the command
 | `--sandbox` | sandbox mode: choose a stage and a character first (docs/SANDBOX.md) |
 | `--input-config <path>` | other keyboard & mouse bindings |
 | `--headless` | no window, controllers only |
+| `--gpu-threads <n>` | rendering threads (default: one per CPU core); `--gpu-stats` logs the frame rate |
 | `--help` | everything else |
 
 Controls: [CONTROLS.md](CONTROLS.md). Saves and settings go in `userdata/`.
@@ -82,6 +83,8 @@ code). SDL2 and the C++ runtime are built in, so players need nothing else:
 - **Windows:** Windows 10 or 11, 64-bit. The executable only uses DLLs that come with Windows. SmartScreen may warn the first time because it is unsigned.
 - **Linux:** a standard desktop (X11, or Wayland through XWayland).
 - **Both:** a CPU with AVX (2011 or newer; `-DACME_NATIVE_ARCH=ON` builds for your own CPU only).
+  Graphics are rendered on the CPU ([GRAPHICS.md](GRAPHICS.md)): the more cores, the
+  better the frame rate, and it will be low on any machine for now.
 
 The package contains no game files; its `game/` folder is empty.
 

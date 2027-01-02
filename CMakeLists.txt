@@ -136,6 +136,25 @@ add_executable(acme_input_test EXCLUDE_FROM_ALL tests/input_test.cpp)
 target_link_libraries(acme_input_test PRIVATE AcmeInput AcmePlatform)
 acme_portable_link(acme_input_test)
 
+# Software Xenos GPU: command processor, shader interpreter, rasteriser,
+# EDRAM resolves and texture decoding. Also independent of the generated
+# code. Optimised in every configuration: it does the game's pixel work.
+file(GLOB ACME_GPU_SOURCES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/runtime/gpu/*.cpp")
+add_library(AcmeGpu STATIC ${ACME_GPU_SOURCES})
+target_include_directories(AcmeGpu PUBLIC "${CMAKE_SOURCE_DIR}")
+target_compile_features(AcmeGpu PUBLIC cxx_std_20)
+target_link_libraries(AcmeGpu PUBLIC AcmePlatform Threads::Threads)
+if(MSVC)
+    target_compile_options(AcmeGpu PRIVATE /O2)
+else()
+    target_compile_options(AcmeGpu PRIVATE -O2)
+endif()
+
+#   cmake --build build --target acme_gpu_test && ./build/acme_gpu_test
+add_executable(acme_gpu_test EXCLUDE_FROM_ALL tests/gpu_test.cpp)
+target_link_libraries(acme_gpu_test PRIVATE AcmeGpu AcmePlatform)
+acme_portable_link(acme_gpu_test)
+
 # -----------------------------------------------------------------------------
 # Stage 2: recompiled code + runtime
 # -----------------------------------------------------------------------------
@@ -215,6 +234,7 @@ add_library(AcmeRuntime OBJECT
     runtime/kernel/memory_imports.cpp
     runtime/kernel/misc.cpp
     runtime/kernel/xam.cpp
+    runtime/kernel/video.cpp
     runtime/hooks/midasm_hooks.cpp
     runtime/mods/sandbox.cpp
     "${CMAKE_BINARY_DIR}/generated/import_stubs.cpp")
@@ -224,7 +244,7 @@ target_include_directories(AcmeRuntime PUBLIC
 target_compile_features(AcmeRuntime PUBLIC cxx_std_20)
 target_compile_definitions(AcmeRuntime PUBLIC ACME_TITLE_ID=0x${ACME_TITLE_ID})
 target_link_libraries(AcmeRuntime PUBLIC
-    acme_ppc_flags XenonUtils AcmeInput AcmePlatform tomlplusplus::tomlplusplus Threads::Threads ${CMAKE_DL_LIBS})
+    acme_ppc_flags XenonUtils AcmeInput AcmeGpu AcmePlatform tomlplusplus::tomlplusplus Threads::Threads ${CMAKE_DL_LIBS})
 
 # Object libraries only hand their objects to direct dependents, so each
 # executable lists both AcmePPC and AcmeRuntime.
@@ -252,7 +272,7 @@ acme_portable_link(AcmeArsenalRecomp)
 # -----------------------------------------------------------------------------
 install(TARGETS AcmeArsenalRecomp acme_install RUNTIME DESTINATION .)
 install(FILES config/input.toml config/sandbox.toml DESTINATION config)
-install(FILES docs/PLAYING.md docs/CONTROLS.md docs/SANDBOX.md DESTINATION docs)
+install(FILES docs/PLAYING.md docs/CONTROLS.md docs/SANDBOX.md docs/GRAPHICS.md DESTINATION docs)
 if(NOT WIN32)
     install(FILES packaging/README.txt DESTINATION .)
 endif()

@@ -28,12 +28,14 @@ XenonRecomp + XenonAnalyse, Clang 18+ and Ninja, for **Windows** and **Linux**. 
 │   ├── main.cpp  guest.*  memory.*  loader.*  thread.*  crash.*
 │   ├── platform.*                 Windows / Linux layer (memory, files, threads, crashes)
 │   ├── input/                     SDL2 window, controllers, keyboard & mouse
-│   ├── kernel/                    xboxkrnl/xam imports: file_io, sync, memory, misc, xam
+│   ├── gpu/                       software Xenos GPU: command processor, shaders, rasteriser, textures
+│   ├── kernel/                    xboxkrnl/xam imports: file_io, sync, memory, misc, xam, video (Vd*)
 │   ├── hooks/midasm_hooks.cpp     general mid-asm hooks (TraceArgsHook)
 │   └── mods/sandbox.*             sandbox mode
 ├── packaging/                     launchers and README for the package
 ├── tests/selftest.cpp             runtime self-test (no XEX needed)
-├── tests/input_test.cpp           input test: mapping, bindings, virtual controllers
+├── tests/input_test.cpp           input test: mapping, bindings, virtual controllers, window
+├── tests/gpu_test.cpp             GPU test: packets, shaders, draws, resolves, presentation
 ├── tests/fake_ppc/                stand-in codegen output, so the runtime builds without the game
 ├── .github/workflows/build.yml    CI: Linux, Windows (clang-cl) and the cross build
 ├── tools/
@@ -68,8 +70,8 @@ Add `--windows` to also cross-compile the Windows `.exe` (needs `mingw-w64`, `g+
 
 Then work through `docs/CHECKLIST.md`. Sandbox mode: `docs/SANDBOX.md`.
 
-Tests that need no game: `cmake --build build --target acme_input_test && ./build/acme_input_test`, and the runtime self-test against `tests/fake_ppc` (see its README). CI runs them on Linux and Windows.
+Tests that need no game: `acme_input_test`, `acme_gpu_test` (`cmake --build build --target acme_gpu_test && ./build/acme_gpu_test`), and the runtime self-test against `tests/fake_ppc` (see its README). CI runs them on Linux and Windows.
 
 ## Status
 
-The runtime boots the recompiled code with real threads, file system, synchronisation, memory imports and input. **Graphics (D3D/Xenos) and audio (XMA) are not implemented yet**: the window opens and controllers and keyboard & mouse reach the game, but it shows a blank screen. Reaching the game's graphics init is the first milestone, and a renderer is the large piece of work after it (docs/CHECKLIST.md 2.8).
+The runtime boots the recompiled code with real threads, file system, synchronisation, memory imports, input and **graphics**: a software Xenos GPU runs the game's own Direct3D command buffers and shaders and shows the frames it presents in the window ([docs/GRAPHICS.md](docs/GRAPHICS.md)). It renders on the CPU, so it is slow (low frame rates; more cores help), and it has not yet been run against the game itself, so expect bugs to fix on the first boots. **Audio (XMA) is not implemented yet.**

@@ -284,15 +284,66 @@ namespace acme::input
             }
         }
 
+        // Latest frame from the GPU (SubmitFrame), uploaded by the main thread.
+        std::mutex g_frameMutex;
+        std::vector<uint32_t> g_framePixels;
+        uint32_t g_frameWidth = 0, g_frameHeight = 0;
+        bool g_frameDirty = false;
+        SDL_Texture* g_texture = nullptr;
+        uint32_t g_textureWidth = 0, g_textureHeight = 0;
+
         void Present()
         {
             if (g_renderer == nullptr)
                 return;
-            // Placeholder frame until the graphics backend exists (docs/CHECKLIST.md 2.8).
+            {
+                std::lock_guard lock(g_frameMutex);
+                if (g_frameDirty && g_frameWidth && g_frameHeight)
+                {
+                    if (!g_texture || g_textureWidth != g_frameWidth || g_textureHeight != g_frameHeight)
+                    {
+                        if (g_texture)
+                            SDL_DestroyTexture(g_texture);
+                        // ABGR8888 is R in the lowest byte on little-endian hosts: the GPU's RGBA8 layout.
+                        g_texture = SDL_CreateTexture(g_renderer, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING,
+                                                      int(g_frameWidth), int(g_frameHeight));
+                        g_textureWidth = g_frameWidth;
+                        g_textureHeight = g_frameHeight;
+                        SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
+                    }
+                    if (g_texture)
+                        SDL_UpdateTexture(g_texture, nullptr, g_framePixels.data(), int(g_frameWidth * 4));
+                    g_frameDirty = false;
+                }
+            }
             SDL_SetRenderDrawColor(g_renderer, 12, 12, 16, 255);
             SDL_RenderClear(g_renderer);
+            if (g_texture)
+            {
+                // Aspect-fit (letterbox / pillarbox) into the window.
+                int ww = 0, wh = 0;
+                SDL_GetRendererOutputSize(g_renderer, &ww, &wh);
+                const double scale = std::min(double(ww) / g_textureWidth, double(wh) / g_textureHeight);
+                SDL_Rect dst;
+                dst.w = int(g_textureWidth * scale);
+                dst.h = int(g_textureHeight * scale);
+                dst.x = (ww - dst.w) / 2;
+                dst.y = (wh - dst.h) / 2;
+                SDL_RenderCopy(g_renderer, g_texture, nullptr, &dst);
+            }
             SDL_RenderPresent(g_renderer);
         }
+    }
+
+    void SubmitFrame(uint32_t width, uint32_t height, std::vector<uint32_t>&& pixels)
+    {
+        if (width == 0 || height == 0 || pixels.size() < size_t(width) * height)
+            return;
+        std::lock_guard lock(g_frameMutex);
+        g_framePixels = std::move(pixels);
+        g_frameWidth = width;
+        g_frameHeight = height;
+        g_frameDirty = true;
     }
 
     Bindings DefaultBindings()
@@ -574,6 +625,8 @@ namespace acme::input
         for (auto& c : g_controllers)
             SDL_GameControllerClose(c.handle);
         g_controllers.clear();
+        if (g_texture) SDL_DestroyTexture(g_texture);
+        g_texture = nullptr;
         if (g_renderer) SDL_DestroyRenderer(g_renderer);
         if (g_window) SDL_DestroyWindow(g_window);
         g_renderer = nullptr;

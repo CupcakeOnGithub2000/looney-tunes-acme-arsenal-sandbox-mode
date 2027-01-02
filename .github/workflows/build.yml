@@ -34,13 +34,16 @@ jobs:
         run: |
           cmake -S . -B build-test -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
             -DACME_PPC_DIR="$PWD/tests/fake_ppc" -DACME_BIN_DIR="$PWD/build-test/bin"
-          cmake --build build-test --target AcmeArsenalRecomp acme_selftest acme_input_test
+          cmake --build build-test --target AcmeArsenalRecomp acme_selftest acme_input_test acme_gpu_test
 
       - name: Runtime self-test
         run: ./build-test/acme_selftest < /dev/null
 
       - name: Input test
         run: ./build-test/acme_input_test
+
+      - name: GPU test
+        run: timeout 300 ./build-test/acme_gpu_test
 
       - name: Installer test
         run: |
@@ -78,7 +81,7 @@ jobs:
 
           cmake -S . -B build-test -G Ninja -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl `
             -DACME_PPC_DIR="$PWD/tests/fake_ppc" -DACME_BIN_DIR="$PWD/build-test/bin"; Check
-          cmake --build build-test --target AcmeArsenalRecomp acme_selftest acme_input_test; Check
+          cmake --build build-test --target AcmeArsenalRecomp acme_selftest acme_input_test acme_gpu_test; Check
 
           Write-Host '--- runtime self-test'
           Set-Content NUL_INPUT.txt -Value '' -NoNewline
@@ -89,6 +92,11 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "acme_selftest failed ($($p.ExitCode))" }
           Write-Host '--- input test'
           .\build-test\acme_input_test.exe; Check
+          Write-Host '--- GPU test'
+          $p = Start-Process build-test\acme_gpu_test.exe -NoNewWindow -PassThru
+          $null = $p.Handle
+          if (-not $p.WaitForExit(300000)) { $p.Kill(); throw 'acme_gpu_test hung' }
+          if ($p.ExitCode -ne 0) { throw "acme_gpu_test failed ($($p.ExitCode))" }
 
           Write-Host '--- installer test'
           python tests/make_test_disc.py acme.iso 575207D2 0; Check
@@ -125,5 +133,5 @@ jobs:
           ./build.sh --tools-only
           cmake -S . -B build-win-test -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-x86_64.cmake \
             -DACME_PPC_DIR="$PWD/tests/fake_ppc" -DACME_BIN_DIR="$PWD/build-win-test/bin"
-          cmake --build build-win-test --target AcmeArsenalRecomp acme_install acme_selftest acme_input_test
+          cmake --build build-win-test --target AcmeArsenalRecomp acme_install acme_selftest acme_input_test acme_gpu_test
           ls -la build-win-test/bin build-win-test/*.exe

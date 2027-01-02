@@ -3,10 +3,17 @@
 //
 //   cmake --build build --target acme_selftest && ./build/acme_selftest
 #include "runtime/guest.h"
+#include "runtime/gpu/gpu.h"
+#include "runtime/gpu/registers.h"
+#include "runtime/gpu/texture.h"
 #include "runtime/memory.h"
 #include "runtime/mods/sandbox.h"
 
+#include <chrono>
 #include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <thread>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -26,6 +33,12 @@ PPC_EXTERN_FUNC(__imp__NtQueryDirectoryFile);
 PPC_EXTERN_FUNC(__imp__NtQueryFullAttributesFile);
 PPC_EXTERN_FUNC(__imp__NtCreateIoCompletion);
 PPC_EXTERN_FUNC(__imp__NtRemoveIoCompletion);
+PPC_EXTERN_FUNC(__imp__VdInitializeRingBuffer);
+PPC_EXTERN_FUNC(__imp__VdEnableRingBufferRPtrWriteBack);
+PPC_EXTERN_FUNC(__imp__VdGetSystemCommandBuffer);
+PPC_EXTERN_FUNC(__imp__VdQueryVideoFlags);
+PPC_EXTERN_FUNC(__imp__VdInitializeScalerCommandBuffer);
+PPC_EXTERN_FUNC(__imp__VdSwap);
 void SandboxStageHook(PPCRegister& stage);
 void SandboxCharacterHook(PPCRegister& player, PPCRegister& character);
 bool SandboxWeaponUnlockedHook(PPCRegister& r3);
@@ -245,6 +258,94 @@ int main()
     SandboxCharacterHook(player, character);
     Check(character.u32 == 3, "other players keep their character");
     Check(SandboxWeaponUnlockedHook(r3) && r3.u32 == 1, "weapon-unlocked hook forces TRUE and returns early");
+
+    // ---- Video: Vd* imports drive the software GPU --------------------------------
+    std::printf("video\n");
+    {
+        // The physical heap keeps clear of the image's physical alias.
+        const uint32_t big = g_physicalHeap.Alloc(0x3000000, 0x1000);
+        const uint32_t imagePhys = PPC_IMAGE_BASE & 0x1FFFFFFF;
+        Check(big != 0 && ((big & 0x1FFFFFFF) >= imagePhys + PPC_IMAGE_SIZE || (big & 0x1FFFFFFF) + 0x3000000 <= imagePhys),
+            "physical allocations never alias the XEX image's physical range");
+        g_physicalHeap.Free(big);
+
+        static std::mutex frameMutex;
+        static std::vector<gpu::Frame> frames;
+        gpu::Options options;
+        options.workerThreads = 2;
+        options.vblank = false;
+        options.present = [](gpu::Frame&& f) { std::lock_guard lock(frameMutex); frames.push_back(std::move(f)); };
+        gpu::Init(options);
+
+        const uint32_t p0 = Scratch(0x94), p1 = Scratch(4);
+        ctx->r3.u64 = p0; ctx->r4.u64 = p1;
+        __imp__VdGetSystemCommandBuffer(*ctx, g_base);
+        Check(Read32(p0) == 0xBEEF0000 && Read32(p1) == 0xBEEF0001, "VdGetSystemCommandBuffer markers");
+        __imp__VdQueryVideoFlags(*ctx, g_base);
+        Check(ctx->r3.u32 == 3, "VdQueryVideoFlags: widescreen, 720p");
+
+        const uint32_t ring = g_physicalHeap.Alloc(0x1000, 0x1000);
+        const uint32_t writeback = g_physicalHeap.Alloc(64, 64);
+        ctx->r3.u64 = ring & 0x1FFFFFFF; ctx->r4.u64 = 9; // 4 KiB
+        __imp__VdInitializeRingBuffer(*ctx, g_base);
+        ctx->r3.u64 = writeback & 0x1FFFFFFF; ctx->r4.u64 = 6;
+        __imp__VdEnableRingBufferRPtrWriteBack(*ctx, g_base);
+
+        // Scaler command buffer: (10 parameters), destination, dword count.
+        const uint32_t scaler = g_physicalHeap.Alloc(64, 16);
+        const uint32_t stack = ctx->r1.u32;
+        Write32(stack + 0x54 + (10 - 8) * 8, scaler);
+        Write32(stack + 0x54 + (11 - 8) * 8, 16);
+        __imp__VdInitializeScalerCommandBuffer(*ctx, g_base);
+        Check(ctx->r3.u32 == 16 && Read32(scaler) == 0x80000000 && Read32(scaler + 60) == 0x80000000,
+            "VdInitializeScalerCommandBuffer fills its buffer with NOPs");
+
+        // A 40x20 tiled 8_8_8_8 front buffer, as a resolve leaves it.
+        const uint32_t fb = g_physicalHeap.Alloc(64 * 32 * 4, 0x1000);
+        for (uint32_t y = 0; y < 20; y++)
+            for (uint32_t x = 0; x < 40; x++)
+                Write32(fb + gpu::TiledOffset2D(x, y, 64, 4) * 4, (x * 5) | ((y * 10) << 8) | (99u << 16));
+        const uint32_t fetch = Scratch(24);
+        const uint32_t fetchDwords[6] = { 2u | (1u << 31) | (2u << 22), 0x80u | (fb & 0x1FFFF000), 39u | (19u << 13), 0, 0, 1u << 9 };
+        for (int i = 0; i < 6; i++)
+            Write32(fetch + 4 * i, fetchDwords[i]);
+        const uint32_t fbPtr = Scratch(4), formatPtr = Scratch(4), colorSpacePtr = Scratch(4), widthPtr = Scratch(4), heightPtr = Scratch(4);
+        Write32(fbPtr, fb & 0x1FFFFFFF);
+        Write32(formatPtr, 6);
+        Write32(colorSpacePtr, 0);
+        Write32(widthPtr, 40);
+        Write32(heightPtr, 20);
+        ctx->r3.u64 = ring; ctx->r4.u64 = fetch; ctx->r5.u64 = 0; ctx->r6.u64 = p0; ctx->r7.u64 = p1;
+        ctx->r8.u64 = fbPtr; ctx->r9.u64 = formatPtr; ctx->r10.u64 = colorSpacePtr;
+        Write32(stack + 0x54, widthPtr);
+        Write32(stack + 0x54 + 8, heightPtr);
+        __imp__VdSwap(*ctx, g_base);
+        Check(Read32(ring + 7 * 4) == gpu::pm4::Type3(gpu::pm4::XE_SWAP, 4) && Read32(ring + 8 * 4) == gpu::pm4::kSwapSignature,
+            "VdSwap writes the swap packet into the ring");
+
+        // The game then advances the write pointer; the GPU thread presents the frame.
+        Write32(gpu::kMmioBase + gpu::reg::CP_RB_WPTR * 4, 64);
+        bool presented = false;
+        for (int i = 0; i < 500 && !presented; i++)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            std::lock_guard lock(frameMutex);
+            presented = !frames.empty();
+        }
+        Check(presented, "the GPU thread runs the ring and presents the swapped frame");
+        if (presented)
+        {
+            std::lock_guard lock(frameMutex);
+            const gpu::Frame& f = frames[0];
+            Check(f.width == 40 && f.height == 20 && f.pixels[7 * 40 + 9] == (45u | (70u << 8) | (99u << 16) | 0xFF000000u),
+                "presented frame has the front buffer's size and pixels");
+        }
+        for (int i = 0; i < 200 && Read32(writeback) != 64; i++)
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        Check(Read32(writeback) == 64, "read pointer written back after the swap");
+        Check(gpu::GetStats().swaps == 1, "one swap counted");
+        gpu::Shutdown();
+    }
 
     std::fprintf(stderr, "selftest: cleaning up\n");
     std::error_code ec;

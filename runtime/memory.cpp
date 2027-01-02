@@ -1,6 +1,8 @@
 #include "runtime/memory.h"
 #include "runtime/guest.h"
+#include "runtime/gpu/gpu.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include "runtime/platform.h"
@@ -29,6 +31,10 @@ namespace acme
 
         g_virtualHeap.Init(kVirtualHeapBegin, kVirtualHeapEnd);
         g_physicalHeap.Init(kPhysicalHeapBegin, kPhysicalHeapEnd);
+        // MmGetPhysicalAddress(image address) = address & 0x1FFFFFFF: keep the
+        // physical heap off that range, so the GPU can tell the two apart.
+        g_physicalHeap.Reserve(kPhysicalHeapBegin + (PPC_IMAGE_BASE & 0x1FFFFFFF), PPC_IMAGE_SIZE);
+        gpu::SetImageRange(PPC_IMAGE_BASE, PPC_IMAGE_SIZE);
 
         Log("guest memory at host %p (4 GiB reserved)", static_cast<void*>(g_base));
     }
@@ -41,6 +47,29 @@ namespace acme
         m_free.clear();
         m_used.clear();
         m_free.emplace(begin, end - begin);
+    }
+
+    void GuestHeap::Reserve(uint32_t begin, uint32_t size)
+    {
+        std::lock_guard lock(m_mutex);
+        const uint64_t end = std::min<uint64_t>(uint64_t(begin) + size, m_end);
+        begin = std::max(begin, m_begin);
+        if (begin >= end)
+            return;
+        for (auto it = m_free.begin(); it != m_free.end();)
+        {
+            const uint64_t blockStart = it->first, blockEnd = blockStart + it->second;
+            if (blockEnd <= begin || blockStart >= end)
+            {
+                ++it;
+                continue;
+            }
+            it = m_free.erase(it);
+            if (blockStart < begin)
+                m_free.emplace(uint32_t(blockStart), uint32_t(begin - blockStart));
+            if (blockEnd > end)
+                m_free.emplace(uint32_t(end), uint32_t(blockEnd - end));
+        }
     }
 
     uint32_t GuestHeap::Alloc(uint32_t size, uint32_t alignment)

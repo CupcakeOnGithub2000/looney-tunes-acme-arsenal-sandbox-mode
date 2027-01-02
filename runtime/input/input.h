@@ -57,6 +57,10 @@ namespace acme::input
 
     void Shutdown();
 
+    // A frame to show (RGBA8, R in the lowest byte, rows top to bottom). Any
+    // thread; the main loop shows the latest one, aspect-fitted to the window.
+    void SubmitFrame(uint32_t width, uint32_t height, std::vector<uint32_t>&& pixels);
+
     // ---- Called from guest threads (kernel/xam.cpp) ----------------------------
     PadState GetState(uint32_t user);
     void SetVibration(uint32_t user, uint16_t leftMotor, uint16_t rightMotor);

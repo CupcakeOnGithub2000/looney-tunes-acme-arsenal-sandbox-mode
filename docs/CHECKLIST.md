@@ -72,7 +72,7 @@ Build and debug on Linux or Windows; the generated code and the runtime are the 
 |---|---|---|
 | `UNRESOLVED INDIRECT CALL -> 0x8XXXXXXX` | a `bctr`/`bctrl` target XenonRecomp did not treat as a function: a missed jump table, or a function reached only through a pointer | Target is a function start → add it to `functions = [...]`. Target is mid-function after `mtctr` → the jump table pattern was missed; add a `[[switch]]` entry by hand in `575207D2_switch_tables.toml` (`base` = address of the `bctr`, `r` = index register, `labels`), and fix the owning function's size in `functions` |
 | SIGSEGV, guest address `< 0x10000` | a NULL guest pointer, usually an import stub that returned 0 where the game expected an object | the last `unimplemented import` lines above the crash; implement that import |
-| SIGSEGV, guest `0x7FC8xxxx` | the game writes Xenos GPU registers directly (D3D) | expected once boot reaches graphics init; see 2.8 |
+| boot stalls after `gpu: ring buffer at ...` | D3D waits on a fence or register the GPU never wrote | `ACME_LOG_GPU=1`: the last `WAIT_REG_MEM ... never matched` line names the register or address; see 2.8 |
 | SIGSEGV, fault address past guest memory | `PPC_LOOKUP_FUNC` on a garbage or low address | the caller's vtable or function pointer is uninitialised: usually an earlier failed import/allocation |
 | SIGTRAP | untranslated instruction (see `build/xenonrecomp.log`) or `ACME_TRAP_UNIMPLEMENTED=1` | implement it in XenonRecomp, or replace the function with a `PPC_FUNC` override |
 | `C++ exception thrown (0xE06D7363)` | the game threw; XenonRecomp cannot unwind | find the throw site from the backtrace; usually an error path triggered by a bad import result |
@@ -111,10 +111,16 @@ If the loader logs "XEX declares static TLS", the game's per-thread globals live
 The console maps 0xA0000000, 0xC0000000 and 0xE0000000 onto the same RAM. The runtime has one physical heap at 0xA0000000. If the game converts `MmGetPhysicalAddress(p) | 0xC0000000` or `| 0xE0000000` and accesses it, map those windows onto the same pages (mmap the same memfd at each base) in `runtime/memory.cpp`.
 
 ### 2.8 What this starter does not do (the next milestones)
-- **Graphics:** D3D/Xenos is not emulated. Reaching a crash in `Vd*`/GPU MMIO is progress. The usual route, as in Unleashed Recompiled, is to replace the game's D3D-layer functions with `PPC_FUNC(sub_...)` overrides that drive a host renderer. Shaders go through XenosRecomp.
+- **Graphics** (docs/GRAPHICS.md): the `Vd*` imports and a software Xenos GPU run the game's D3D command buffers. First-boot checks, in order:
+  1. The log shows `gpu: ring buffer at 0x...` (VdInitializeRingBuffer) and `VdSetGraphicsInterruptCallback(...)`. If not, the game has not reached graphics init yet.
+  2. `--gpu-stats` shows draws and resolves climbing. Zero draws with the boot stuck: run with `ACME_LOG_GPU=1` and look for `WAIT_REG_MEM ... never matched` (a fence the GPU does not write) or `unhandled PM4 type-3 opcode`.
+  3. Swaps counted but a black picture: check the `gpu: swap` lines' front-buffer address and the resolves before them (`gpu: resolve: ... -> 0x...`); the swap's address should be one of the resolve destinations.
+  4. Garbage or shifted picture: tiling / pitch (`RB_COPY_DEST_PITCH`, fetch constant pitch) or format. Colours swapped red/blue: `ACME_SWAP_RB=1` confirms it; then fix the format or swizzle in `Swap` (`runtime/gpu/raster.cpp`).
+  5. Geometry missing or exploding: vertex formats / endianness in `ExecVertexFetch` (`runtime/gpu/shader.cpp`), or `PA_CL_VTE_CNTL` handling in `ProjectVertex`. Add a failing case to `tests/gpu_test.cpp` before fixing it.
+  For speed, the route beyond this is a hardware renderer (shader translation, as XenosRecomp does); the command processor and register handling stay.
 - **Audio / XMA, saves/XContent, networking**: stubbed.
 - **Input is done** (runtime/input, docs/CONTROLS.md): `XamInputGetState`, `GetCapabilities`, `SetState` (rumble) and `GetKeystroke(Ex)` are backed by SDL2 controllers and keyboard & mouse. If the game reads input some other way (check the import list in `ppc/ppc_recomp_shared.h` for other `XamInput*` calls), implement those in `runtime/kernel/xam.cpp`.
-- **The window** belongs to the main thread (SDL requires it); the game runs on its own thread. A renderer should present into `input::` window's surface from the game's present call, in place of the placeholder clear in `Present()`.
+- **The window** belongs to the main thread (SDL requires it); the game runs on its own thread. The GPU hands each presented frame to `input::SubmitFrame`, and the main thread draws the latest one, aspect-fitted.
 
 ---
 
